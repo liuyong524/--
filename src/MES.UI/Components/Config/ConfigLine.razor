@@ -1,0 +1,104 @@
+@inject MesConfigClient Mes
+
+<h2 style="margin-top:0">产线配置</h2>
+
+<div class="card">
+    <h3>添加产线</h3>
+    <label class="fld">产线名 <input type="text" @bind="newLineName" placeholder="如 LineA" @onkeydown="OnKeyDown" /></label>
+    <button class="btn" @onclick="AddLine">添加产线</button>
+    @if (msg != null)
+    {
+        <div class="msg @(msgIsErr ? "err" : "info")">@msg</div>
+    }
+</div>
+
+<div class="card">
+    <h3>产线列表</h3>
+    @if (lines.Any())
+    {
+        <table class="tbl">
+            <thead>
+                <tr><th style="width:200px">产线名称</th><th>说明</th></tr>
+            </thead>
+            <tbody>
+                @foreach (var l in lines)
+                {
+                    <tr>
+                        <td>@l</td>
+                        <td class="muted">@(l == Line ? "当前配置产线" : "请在顶部选择以配置该产线")</td>
+                    </tr>
+                }
+            </tbody>
+        </table>
+    }
+    else
+    {
+        <div class="empty">暂无产线，请先添加。</div>
+    }
+</div>
+
+<div class="card">
+    <h3>@Line 下的工站（查看）</h3>
+    @if (Stations.Any())
+    {
+        <table class="tbl">
+            <thead>
+                <tr><th>工站号</th><th>脚本类型</th><th>状态</th></tr>
+            </thead>
+            <tbody>
+                @foreach (var s in Stations)
+                {
+                    <tr>
+                        <td>@s.StationNo</td>
+                        <td>@s.ScriptType</td>
+                        <td><span class="badge @(s.Running ? "run" : "stop")">@(s.Running ? "运行中" : "已停止")</span></td>
+                    </tr>
+                }
+            </tbody>
+        </table>
+    }
+    else
+    {
+        <div class="empty">该产线下暂无工站，请到「工站」页面添加。</div>
+    }
+</div>
+
+@code {
+    [Parameter] public string Line { get; set; } = "";
+    [Parameter] public List<StationDto> Stations { get; set; } = new();
+    [Parameter] public EventCallback OnDataChanged { get; set; }
+
+    private List<string> lines = new();
+    private string newLineName = "";
+    private string? msg;
+    private bool msgIsErr;
+
+    protected override async Task OnInitializedAsync() => await ReloadLines();
+
+    private async Task ReloadLines() => lines = await Mes.GetLinesAsync() ?? new();
+
+    private async Task OnKeyDown(Microsoft.AspNetCore.Components.Web.KeyboardEventArgs e)
+    {
+        if (e.Key == "Enter") await AddLine();
+    }
+
+    private async Task AddLine()
+    {
+        if (string.IsNullOrWhiteSpace(newLineName)) { Msg("请输入产线名。", true); return; }
+        try
+        {
+            await Mes.AddLineAsync(newLineName.Trim());
+            Msg($"已添加产线 {newLineName.Trim()}。", false);
+            newLineName = "";
+            await ReloadLines();
+            await OnDataChanged.InvokeAsync();
+        }
+        catch (Exception ex) { Msg($"添加失败：{ex.Message}", true); }
+    }
+
+    private void Msg(string m, bool err)
+    {
+        msg = m;
+        msgIsErr = err;
+    }
+}

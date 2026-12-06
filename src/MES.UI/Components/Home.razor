@@ -1,0 +1,227 @@
+@using Microsoft.AspNetCore.SignalR.Client
+@implements IAsyncDisposable
+@inject MesClient Mes
+
+<h1>MES 产线运行监控</h1>
+<p>
+    Server <strong>@(serverOnline ? "在线" : "离线")</strong>
+    <span style="color:#888">(@Mes.BaseUrl)</span>
+    <button @onclick="RefreshNow" style="margin-left:12px">立即刷新</button>
+    <span style="color:#888">（每 3 秒自动刷新）</span>
+</p>
+
+<h2>工站状态（含启停）</h2>
+@if (lines.Any())
+{
+    <table border="1" cellspacing="0" cellpadding="4">
+        <thead>
+            <tr><th>产线</th><th>工站号</th><th>脚本类型</th><th>状态</th><th>操作</th></tr>
+        </thead>
+        <tbody>
+            @foreach (var l in lines)
+            {
+                @foreach (var s in l.Stations)
+                {
+                    <tr>
+                        <td>@s.Line</td>
+                        <td>@s.StationNo</td>
+                        <td>@s.ScriptType</td>
+                        <td>@(s.Running ? "运行中" : "已停止")</td>
+                        <td>
+                            @if (s.Running)
+                            {
+                                <button @onclick="() => StopStationAsync(l, s)">关闭</button>
+                            }
+                            else
+                            {
+                                <button @onclick="() => StartStationAsync(l, s)">启动</button>
+                            }
+                        </td>
+                    </tr>
+                }
+            }
+        </tbody>
+    </table>
+}
+else
+{
+    <p>暂无已配置工站。</p>
+}
+
+<h2>模拟上料（Load）</h2>
+<select @bind="targetStation">
+    <option value="">选择工站</option>
+    @foreach (var s in AllStations)
+    {
+        <option value="@s.StationNo">@s.StationNo（@s.Line）</option>
+    }
+</select>
+<input type="text" @bind="unitSn" placeholder="输入条码" />
+<button @onclick="SendLoad">发送上料</button>
+@if (lastMsg != null)
+{
+    <p>@lastMsg</p>
+}
+
+<h2>最近执行结果（SignalR 实时推送）</h2>
+<table border="1" cellspacing="0" cellpadding="4">
+    <thead>
+        <tr><th>时间</th><th>条码</th><th>工站</th><th>ResultCode</th><th>落库</th></tr>
+    </thead>
+    <tbody>
+        @if (records.Any())
+        {
+            @foreach (var r in records)
+            {
+                <tr>
+                    <td>@r.At.ToString("HH:mm:ss")</td>
+                    <td>@r.UnitSN</td>
+                    <td>@r.StationNo</td>
+                    <td>@r.Result</td>
+                    <td>@(r.Saved ? "是" : "否")</td>
+                </tr>
+            }
+        }
+        else
+        {
+            <tr><td colspan="5">暂无执行记录</td></tr>
+        }
+    </tbody>
+</table>
+
+<h2>最近落库 WIP 数据</h2>
+<table border="1" cellspacing="0" cellpadding="4">
+    <thead>
+        <tr><th>UnitSN</th><th>PartNo</th><th>CurrentOp</th><th>Status</th><th>上料时间</th><th>下料时间</th></tr>
+    </thead>
+    <tbody>
+        @if (units.Any())
+        {
+            @foreach (var u in units)
+            {
+                <tr>
+                    <td>@u.UnitSN</td>
+                    <td>@u.PartNo</td>
+                    <td>@u.CurrentOp</td>
+                    <td>@u.Status</td>
+                    <td>@(u.LastLoadTime?.ToString("HH:mm:ss"))</td>
+                    <td>@(u.LastUnloadTime?.ToString("HH:mm:ss"))</td>
+                </tr>
+            }
+        }
+        else
+        {
+            <tr><td colspan="6">暂无落库数据</td></tr>
+        }
+    </tbody>
+</table>
+
+@code {
+    private bool serverOnline;
+    private List<LineDto> lines = new();
+    private List<RunRecordDto> records = new();
+    private List<WipDto> units = new();
+    private string unitSn = "";
+    private string targetStation = "";
+    private string? lastMsg;
+    private HubConnection? _hub;
+    private CancellationTokenSource? _cts;
+
+    private IEnumerable<StationDto> AllStations => lines.SelectMany(l => l.Stations);
+
+    protected override async Task OnInitializedAsync()
+    {
+        _cts = new CancellationTokenSource();
+        await RefreshAllAsync();
+        await ConnectSignalRAsync();
+        _ = RefreshLoopAsync(_cts.Token);
+    }
+
+    private async Task RefreshAllAsync()
+    {
+        serverOnline = await Mes.IsOnlineAsync();
+        lines = await LoadLinesAsync();
+        records = await Mes.GetRunRecordsAsync() ?? new();
+        units = await Mes.GetRecentWipAsync() ?? new();
+    }
+
+    private async Task<List<LineDto>> LoadLinesAsync()
+    {
+        var names = await Mes.GetLinesAsync() ?? new();
+        var result = new List<LineDto>();
+        foreach (var name in names)
+        {
+            var l = await Mes.GetLineAsync(name);
+            if (l != null) result.Add(l);
+        }
+        return result;
+    }
+
+    private async Task RefreshLoopAsync(CancellationToken ct)
+    {
+        try
+        {
+            while (!ct.IsCancellationRequested)
+            {
+                await Task.Delay(3000, ct);
+                serverOnline = await Mes.IsOnlineAsync();
+                lines = await LoadLinesAsync();
+                units = await Mes.GetRecentWipAsync() ?? new();
+                await InvokeAsync(StateHasChanged);
+            }
+        }
+        catch (OperationCanceledException)
+        {
+            // 组件销毁时正常结束
+        }
+    }
+
+    private async Task ConnectSignalRAsync()
+    {
+        _hub = new HubConnectionBuilder()
+            .WithUrl($"{Mes.BaseUrl}/hubs/mes")
+            .WithAutomaticReconnect()
+            .Build();
+        _hub.On<RunRecordDto>("RunRecord", rec =>
+        {
+            records.Insert(0, rec);
+            if (records.Count > 50) records.RemoveRange(50, records.Count - 50);
+            InvokeAsync(StateHasChanged);
+        });
+        try { await _hub.StartAsync(); } catch { /* server 离线时忽略，自动重连 */ }
+    }
+
+    private async Task SendLoad()
+    {
+        if (string.IsNullOrWhiteSpace(unitSn)) { lastMsg = "请输入条码。"; return; }
+        if (string.IsNullOrEmpty(targetStation)) { lastMsg = "请先选择工站。"; return; }
+        try
+        {
+            await Mes.SendLoadAsync(targetStation, unitSn);
+            lastMsg = $"已发送条码 {unitSn} Load 到工站 {targetStation}。";
+            unitSn = "";
+        }
+        catch (Exception ex) { lastMsg = $"发送失败：{ex.Message}"; }
+    }
+
+    private async Task StartStationAsync(LineDto l, StationDto s)
+    {
+        try { await Mes.StartStationAsync(l.Line, s.StationNo); }
+        catch (Exception ex) { lastMsg = $"启动失败：{ex.Message}"; }
+    }
+
+    private async Task StopStationAsync(LineDto l, StationDto s)
+    {
+        try { await Mes.StopStationAsync(l.Line, s.StationNo); }
+        catch (Exception ex) { lastMsg = $"停止失败：{ex.Message}"; }
+    }
+
+    private async Task RefreshNow() => await RefreshAllAsync();
+
+    public async ValueTask DisposeAsync()
+    {
+        _cts?.Cancel();
+        _cts?.Dispose();
+        if (_hub != null) await _hub.DisposeAsync();
+    }
+}

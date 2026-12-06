@@ -1,0 +1,42 @@
+@if (Call == null)
+{
+    <div class="empty" style="margin-top:10px">执行上方三阶段操作后，将在此展示请求 / 响应完整 JSON。</div>
+}
+else
+{
+    <div class="api-grid">
+        <div class="api-card">
+            <div class="api-card-head">
+                <span class="badge info">@Call.Method</span>
+                <code class="api-url">@FullUrl</code>
+            </div>
+            <div class="api-body">
+                <div class="api-label">请求 Request</div>
+                <pre class="api-json">@RequestHtml</pre>
+            </div>
+        </div>
+        <div class="api-card">
+            <div class="api-card-head">
+                <span class="badge @(Call.IsSuccess ? "ok" : "nok")">HTTP @Call.StatusCode</span>
+                <span class="api-status">@(Call.IsSuccess ? "调用成功" : "调用失败")</span>
+            </div>
+            <div class="api-body">
+                <div class="api-label">响应 Response</div>
+                <pre class="api-json">@ResponseHtml</pre>
+            </div>
+        </div>
+    </div>
+}
+
+@code {
+    /// <summary>最近一次三阶段调用记录（null 时显示提示）。</summary>
+    [Parameter] public ApiCallRecord? Call { get; set; }
+
+    /// <summary>server 基址（拼完整 URL 展示，供上位机直接复制）。</summary>
+    [Parameter] public string? MesBase { get; set; }
+
+    private string FullUrl => Call is null ? "" : $"{MesBase}{Call.Url}";
+
+    private MarkupString RequestHtml => Call is null ? new MarkupString("") : JsonHighlight.Highlight(Call.RequestJson);
+    private MarkupString ResponseHtml => Call is null ? new MarkupString("") : JsonHighlight.Highlight(Call.ResponseJson);
+}

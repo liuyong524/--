@@ -1,0 +1,117 @@
+@using MES.Platform.Stations
+@inject MesClient Mes
+
+<div class="card console-card">
+    <div class="console-head">
+        <div class="row" style="align-items:center;gap:6px">
+            <span style="font-weight:600;color:#61dafb;font-family:Consolas,monospace">条码信息</span>
+            <span class="console-count">@(units.Count + ClientLogs.Count)</span>
+        </div>
+    </div>
+    <div class="console-body">
+        <div class="console-log">
+            @if (!string.IsNullOrEmpty(Line))
+            {
+                <div class="console-section">在线条码</div>
+                @if (units.Any())
+                {
+                    <table class="tbl-dark">
+                        <thead>
+                            <tr><th>条码</th><th>当前工位</th><th>状态</th></tr>
+                        </thead>
+                        <tbody>
+                            @foreach (var u in units)
+                            {
+                                <tr>
+                                    <td>@u.UnitSN</td>
+                                    <td>@u.CurrentOp</td>
+                                    <td class="st-ok">在产</td>
+                                </tr>
+                            }
+                        </tbody>
+                    </table>
+                }
+                else
+                {
+                    <div style="color:#6b7a88;font-style:italic">暂无在线条码。</div>
+                }
+            }
+            else
+            {
+                <div style="color:#6b7a88;font-style:italic">请先选择产线。</div>
+            }
+
+            <div class="console-section">操作日志</div>
+            @if (ClientLogs.Any())
+            {
+                @foreach (var c in ClientLogs)
+                {
+                    <div class="log-row" title="@c.Message">
+                        <span class="log-time">@c.At.ToString("MM-dd HH:mm:ss.fff")</span>
+                        <span class="log-lv log-lv-@c.Level">[@c.Level]</span>
+                        <span class="log-msg">@c.Message</span>
+                    </div>
+                }
+            }
+            else
+            {
+                <div style="color:#6b7a88;font-style:italic">暂无操作日志。</div>
+            }
+        </div>
+    </div>
+</div>
+
+@code {
+    /// <summary>当前选中产线（用于展示在产条码）。</summary>
+    [Parameter] public string Line { get; set; } = "";
+
+    /// <summary>客户端操作日志（如产线启动失败、切换机型失败等），由宿主 MonitorShell 统一维护。</summary>
+    [Parameter] public IReadOnlyList<(DateTime At, string Level, string Message)> ClientLogs { get; set; } = Array.Empty<(DateTime, string, string)>();
+
+    /// <summary>在产条码（来自产线监控数据）。</summary>
+    private List<MonitorUnitDto> units = new();
+    private CancellationTokenSource? _cts;
+
+    protected override async Task OnInitializedAsync()
+    {
+        _cts = new CancellationTokenSource();
+        await RefreshAsync();
+        _ = LoopAsync(_cts.Token);
+    }
+
+    private async Task RefreshAsync()
+    {
+        if (string.IsNullOrEmpty(Line)) { units = new(); return; }
+        // take 放宽：在线条码展示"所有"（覆盖全产线在产条码，避免截断）
+        var line = await Mes.GetMonitorLineAsync(Line, take: 500);
+        units = line?.Units?.ToList() ?? new();
+    }
+
+    private async Task LoopAsync(CancellationToken ct)
+    {
+        try
+        {
+            while (!ct.IsCancellationRequested)
+            {
+                await Task.Delay(3000, ct);
+                await SafeRefreshAsync();
+                await InvokeAsync(StateHasChanged);
+            }
+        }
+        catch (OperationCanceledException) { }
+    }
+
+    /// <summary>轮询刷新：捕获一切异常，避免 server 短暂异常导致 circuit 终止。</summary>
+    private async Task SafeRefreshAsync()
+    {
+        try { await RefreshAsync(); }
+        catch (Exception) { /* 轮询失败静默，下一轮重试 */ }
+    }
+
+    public ValueTask DisposeAsync()
+    {
+        _cts?.Cancel();
+        _cts?.Dispose();
+        return ValueTask.CompletedTask;
+    }
+}

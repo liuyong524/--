@@ -1,0 +1,21 @@
+@if (Visible)
+{
+    <div class="modal-overlay" @onclick="OnClose">
+        <div class="modal" @onclick:stopPropagation="true">
+            <div class="modal-head">
+                <strong>@Title</strong>
+                <button type="button" class="btn ghost sm" @onclick="OnClose">✕ 关闭</button>
+            </div>
+            <div class="modal-body">
+                @ChildContent
+            </div>
+        </div>
+    </div>
+}
+
+@code {
+    [Parameter] public bool Visible { get; set; }
+    [Parameter] public string Title { get; set; } = "";
+    [Parameter] public RenderFragment? ChildContent { get; set; }
+    [Parameter] public EventCallback OnClose { get; set; }
+}

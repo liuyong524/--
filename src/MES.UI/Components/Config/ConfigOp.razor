@@ -1,0 +1,119 @@
+@inject MesConfigClient Mes
+
+<h2 style="margin-top:0">工序（OP）配置 — @Line</h2>
+
+<div class="card">
+    <h3>@(editing != null ? "编辑工序" : "添加工序")</h3>
+    <label class="fld">工序号 <input type="text" @bind="opName" placeholder="如 OP10" disabled="@(editing != null)" @onkeydown="OnKeyDown" /></label>
+    <label class="fld">描述 <input type="text" @bind="opDesc" placeholder="工序说明" @onkeydown="OnKeyDown" /></label>
+    <label class="fld">顺序 <input type="number" @bind="opSeq" @onkeydown="OnKeyDown" /></label>
+    @if (editing != null)
+    {
+        <button class="btn" @onclick="SaveOp">保存修改</button>
+        <button class="btn ghost" @onclick="CancelEdit" style="margin-left:8px">取消</button>
+    }
+    else
+    {
+        <button class="btn" @onclick="SaveOp">添加工序</button>
+    }
+    @if (msg != null)
+    {
+        <div class="msg @(msgIsErr ? "err" : "info")">@msg</div>
+    }
+</div>
+
+<div class="card">
+    <h3>工序列表（按顺序排列）</h3>
+    @if (Ops.Any())
+    {
+        <table class="tbl">
+            <thead>
+                <tr><th style="width:100px">顺序</th><th style="width:140px">工序号</th><th>描述</th><th style="width:150px">操作</th></tr>
+            </thead>
+            <tbody>
+                @foreach (var o in Ops.OrderBy(x => x.Sequence))
+                {
+                    <tr>
+                        <td>@o.Sequence</td>
+                        <td>@o.Op</td>
+                        <td>@o.Description</td>
+                        <td>
+                            <button class="btn sm" @onclick="() => Edit(o)">编辑</button>
+                            <button class="btn sm danger" @onclick="() => Delete(o.Op)" style="margin-left:6px">删除</button>
+                        </td>
+                    </tr>
+                }
+            </tbody>
+        </table>
+    }
+    else
+    {
+        <div class="empty">暂无工序，请先添加。</div>
+    }
+</div>
+
+@code {
+    [Parameter] public string Line { get; set; } = "";
+    [Parameter] public List<OpDto> Ops { get; set; } = new();
+    [Parameter] public EventCallback OnDataChanged { get; set; }
+
+    private string opName = "";
+    private string opDesc = "";
+    private int opSeq;
+    private OpDto? editing;
+    private string? msg;
+    private bool msgIsErr;
+
+    private async Task OnKeyDown(Microsoft.AspNetCore.Components.Web.KeyboardEventArgs e)
+    {
+        if (e.Key == "Enter") await SaveOp();
+    }
+
+    private void Edit(OpDto o)
+    {
+        editing = o;
+        opName = o.Op;
+        opDesc = o.Description;
+        opSeq = o.Sequence;
+        msg = null;
+    }
+
+    private void CancelEdit()
+    {
+        editing = null;
+        opName = "";
+        opDesc = "";
+        opSeq = 0;
+        msg = null;
+    }
+
+    private async Task SaveOp()
+    {
+        if (string.IsNullOrWhiteSpace(opName)) { Msg("请输入工序号。", true); return; }
+        try
+        {
+            await Mes.SaveOpAsync(Line, opName.Trim(), opDesc.Trim(), opSeq);
+            Msg($"已保存工序 {opName.Trim()}。", false);
+            CancelEdit();
+            await OnDataChanged.InvokeAsync();
+        }
+        catch (Exception ex) { Msg($"保存失败：{ex.Message}", true); }
+    }
+
+    private async Task Delete(string op)
+    {
+        try
+        {
+            await Mes.DeleteOpAsync(Line, op);
+            Msg($"已删除工序 {op}。", false);
+            await OnDataChanged.InvokeAsync();
+        }
+        catch (Exception ex) { Msg($"删除失败：{ex.Message}", true); }
+    }
+
+    private void Msg(string m, bool err)
+    {
+        msg = m;
+        msgIsErr = err;
+    }
+}

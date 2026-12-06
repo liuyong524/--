@@ -1,0 +1,54 @@
+<div class="card apilog-card">
+    <div class="console-head">
+        <div class="row" style="align-items:center;gap:6px">
+            <span style="font-weight:600;color:var(--acc-navy)">接口调用 JSON</span>
+            <span class="muted">（点击行展开请求/响应）</span>
+            <span class="spacer"></span>
+            <span class="badge info">@Calls.Count 条调用</span>
+        </div>
+    </div>
+    <div class="console-body">
+        <div class="console-log">
+            @if (Calls.Any())
+            {
+                @for (var i = 0; i < Calls.Count; i++)
+                {
+                    var item = Calls[i];
+                    <div class="apilog-row @(item.Call.IsSuccess ? "" : "apilog-err")" @onclick="() => Toggle(i)">
+                        <span class="log-time">@item.At.ToString("HH:mm:ss.fff")</span>
+                        <span class="log-method">@item.Call.Method</span>
+                        <span class="log-url">@item.Call.Url</span>
+                        <span class="log-code @(item.Call.IsSuccess ? "code-ok" : "code-err")">@item.Call.StatusCode</span>
+                        @if (IsOpen(i))
+                        {
+                            <div class="apilog-json">
+                                <div class="apilog-label">请求</div>
+                                <pre>@item.Call.RequestJson</pre>
+                                <div class="apilog-label">响应</div>
+                                <pre>@item.Call.ResponseJson</pre>
+                            </div>
+                        }
+                    </div>
+                }
+            }
+            else
+            {
+                <div style="color:#6b7a88;font-style:italic">暂无接口调用记录（在工站详情执行 Load/Next/Unload 后显示请求/响应 JSON）。</div>
+            }
+        </div>
+    </div>
+</div>
+
+@code {
+    /// <summary>接口调用记录（时间 + 完整请求/响应 JSON），由宿主 MonitorShell 统一维护。</summary>
+    [Parameter] public IReadOnlyList<(DateTime At, ApiCallRecord Call)> Calls { get; set; } = Array.Empty<(DateTime, ApiCallRecord)>();
+
+    private readonly HashSet<int> _open = new();
+
+    private void Toggle(int key)
+    {
+        if (!_open.Add(key)) _open.Remove(key);
+    }
+
+    private bool IsOpen(int key) => _open.Contains(key);
+}

@@ -1,0 +1,186 @@
+@page "/config"
+@using MES.UI.Components.Config
+@inject MesConfigClient Mes
+
+@if (!_loggedIn)
+{
+    <ConfigLogin OnLogin="HandleLogin" />
+}
+else
+{
+    <div class="app-shell">
+        <div class="app-header">
+            <span class="logo">MES 系统配置</span>
+            <span class="badge @(serverOnline ? "run" : "stop")">@(serverOnline ? "服务器在线" : "服务器离线")</span>
+            <span class="spacer"></span>
+            <span class="user">@_userName</span>
+            <button class="btn ghost sm" @onclick="Logout">退出登录</button>
+        </div>
+        <div class="app-body">
+            <nav class="app-nav">
+                <div class="nav-title">系统配置</div>
+                <ul class="nav-tree">
+                    <li class="tree-node">
+                        <div class="tree-title">基础配置</div>
+                        <button class="tree-leaf @(_page == ConfigPage.Line ? "active" : "")" @onclick="() => Navigate(ConfigPage.Line)">产线</button>
+                        <button class="tree-leaf @(_page == ConfigPage.Station ? "active" : "")" @onclick="() => Navigate(ConfigPage.Station)">工站</button>
+                        <button class="tree-leaf @(_page == ConfigPage.Script ? "active" : "")" @onclick="() => Navigate(ConfigPage.Script)">脚本管理</button>
+                    </li>
+                    <li class="tree-node">
+                        <div class="tree-title">工艺路由</div>
+                        <button class="tree-leaf @(_page == ConfigPage.Op ? "active" : "")" @onclick="() => Navigate(ConfigPage.Op)">工序</button>
+                        <button class="tree-leaf @(_page == ConfigPage.Part ? "active" : "")" @onclick="() => Navigate(ConfigPage.Part)">机型</button>
+                        <button class="tree-leaf @(_page == ConfigPage.PartCode ? "active" : "")" @onclick="() => Navigate(ConfigPage.PartCode)">条码定义</button>
+                        <button class="tree-leaf @(_page == ConfigPage.Route ? "active" : "")" @onclick="() => Navigate(ConfigPage.Route)">路由</button>
+                        <button class="tree-leaf @(_page == ConfigPage.Segment ? "active" : "")" @onclick="() => Navigate(ConfigPage.Segment)">线体段</button>
+                    </li>
+                </ul>
+            </nav>
+            <div class="app-content">
+                <div class="line-bar card" style="padding:10px 16px;margin-bottom:14px">
+                    <label class="fld" style="margin-bottom:0">当前产线
+                        <select @bind="_line" @bind:after="OnLineChanged">
+                            <option value="">请选择产线</option>
+                            @foreach (var l in lines)
+                            {
+                                <option value="@l">@l</option>
+                            }
+                        </select>
+                    </label>
+                    <button class="btn ghost sm" @onclick="ReloadLines">刷新产线列表</button>
+                    @if (_line.Length > 0)
+                    {
+                        <span class="muted" style="margin-left:10px">正在配置：@_line</span>
+                    }
+                    @if (lineMsg != null)
+                    {
+                        <div class="msg @(lineMsgIsErr ? "err" : "info")" style="margin:6px 0 0">@lineMsg</div>
+                    }
+                </div>
+
+                @* 产线配置页在未选择产线时也必须可进入；脚本管理不依赖当前产线 *@
+                @if (_line.Length == 0 && _page != ConfigPage.Line && _page != ConfigPage.Script)
+                {
+                    <div class="card"><div class="empty">请先在「产线」页面添加产线，并在上方选择要配置的产线。</div></div>
+                }
+                else
+                {
+                    @switch (_page)
+                    {
+                        case ConfigPage.Line:
+                            <ConfigLine Line="@_line" Stations="Stations" OnDataChanged="ReloadAll" />
+                            break;
+                        case ConfigPage.Station:
+                            <ConfigStation Line="@_line" Ops="Ops" Stations="StationOps" OnDataChanged="ReloadAll" />
+                            break;
+                        case ConfigPage.Script:
+                            <ConfigScript />
+                            break;
+                        case ConfigPage.Op:
+                            <ConfigOp Line="@_line" Ops="Ops" OnDataChanged="ReloadAll" />
+                            break;
+                        case ConfigPage.Part:
+                            <ConfigPart Line="@_line" PartRoutes="PartRoutes" Routes="Routings" OnDataChanged="ReloadAll" />
+                            break;
+                        case ConfigPage.PartCode:
+                            <ConfigPartCode Line="@_line" PartRoutes="PartRoutes" OnDataChanged="ReloadAll" />
+                            break;
+                        case ConfigPage.Route:
+                            <ConfigRoute Line="@_line" Routings="Routings" Ops="Ops" Segments="Segments" OnDataChanged="ReloadAll" />
+                            break;
+                        case ConfigPage.Segment:
+                            <ConfigSegment Line="@_line" Segments="Segments" OnDataChanged="ReloadAll" />
+                            break;
+                    }
+                }
+            </div>
+        </div>
+    </div>
+}
+
+@code {
+    private enum ConfigPage { Line, Station, Script, Op, Part, PartCode, Route, Segment }
+
+    private bool _loggedIn;
+    private string _userName = "";
+    private bool serverOnline;
+    private ConfigPage _page = ConfigPage.Line;
+    private List<string> lines = new();
+    private string _line = "";
+    private string? lineMsg;
+    private bool lineMsgIsErr;
+    private RoutingOverviewDto? overview;
+
+    protected override async Task OnInitializedAsync()
+    {
+        serverOnline = await Mes.IsOnlineAsync();
+        await ReloadLines();
+        _ = ServerLoopAsync();
+    }
+
+    /// <summary>定时探测 server 在线状态（3 秒一次）。</summary>
+    private async Task ServerLoopAsync()
+    {
+        while (true)
+        {
+            await Task.Delay(3000);
+            serverOnline = await Mes.IsOnlineAsync();
+            await InvokeAsync(StateHasChanged);
+        }
+    }
+
+    private void HandleLogin(string userName)
+    {
+        _userName = userName;
+        _loggedIn = true;
+    }
+
+    private void Logout() => _loggedIn = false;
+
+    private void Navigate(ConfigPage page) => _page = page;
+
+    private async Task ReloadLines()
+    {
+        lines = await Mes.GetLinesAsync() ?? new();
+        if (_line.Length > 0 && !lines.Contains(_line))
+            _line = "";
+        lineMsg = null;
+        await ReloadOverview();
+    }
+
+    private async Task OnLineChanged()
+    {
+        lineMsg = null;
+        await ReloadOverview();
+    }
+
+    private async Task ReloadOverview()
+    {
+        if (_line.Length == 0) { overview = null; return; }
+        try
+        {
+            overview = await Mes.GetRoutingOverviewAsync(_line);
+            lineMsg = null;
+        }
+        catch (Exception ex)
+        {
+            lineMsg = $"加载路由概览失败：{ex.Message}";
+            lineMsgIsErr = true;
+        }
+    }
+
+    /// <summary>配置变更后刷新产线列表与当前产线概览（供子页面 OnDataChanged 调用）。</summary>
+    private async Task ReloadAll()
+    {
+        await ReloadLines();
+        await ReloadOverview();
+    }
+
+    // ---- 概览数据的安全读取（overview 为空时返回空集合）----
+    private List<OpDto> Ops => overview?.Ops ?? new();
+    private List<StationDto> Stations => overview?.Stations ?? new();
+    private List<StationOpDto> StationOps => overview?.StationOps ?? new();
+    private List<PartRouteDto> PartRoutes => overview?.PartRoutes ?? new();
+    private List<LineRoutingDto> Routings => overview?.Routings ?? new();
+    private List<LineSegmentDto> Segments => overview?.Segments ?? new();
+}

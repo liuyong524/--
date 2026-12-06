@@ -1,0 +1,13 @@
+{
+  "profiles": {
+    "MES.EdgeGateway": {
+      "commandName": "Project",
+      "launchBrowser": true,
+      "launchUrl": "local",
+      "applicationUrl": "http://localhost:8080",
+      "environmentVariables": {
+        "ASPNETCORE_ENVIRONMENT": "Development"
+      }
+    }
+  }
+}

@@ -1,0 +1,264 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>MES 工站网关</title>
+    <style>
+        :root {
+            --bg: #0b1118;
+            --panel: #121c26;
+            --line: #243241;
+            --text: #dbe7f3;
+            --muted: #8194a8;
+            --accent: #35b8ff;
+            --ok: #38c976;
+            --bad: #ff6b6b;
+        }
+        * { box-sizing: border-box; }
+        body {
+            margin: 0;
+            min-height: 100vh;
+            background: radial-gradient(circle at 20% 0%, #162534 0%, var(--bg) 55%);
+            color: var(--text);
+            font-family: "Segoe UI", "Microsoft YaHei", Arial, sans-serif;
+        }
+        .wrap { max-width: 1040px; margin: 0 auto; padding: 36px 22px 48px; }
+        header { display: flex; align-items: flex-start; justify-content: space-between; gap: 16px; margin-bottom: 22px; }
+        h1 { margin: 0; font-size: 26px; letter-spacing: 1px; }
+        h2 { margin: 0 0 10px; font-size: 15px; color: #c8d8e8; }
+        .muted { color: var(--muted); font-size: 13px; }
+        .badge { display: inline-block; padding: 6px 14px; border-radius: 999px; font-size: 13px; background: #263240; color: var(--muted); white-space: nowrap; }
+        .badge.ok { background: rgba(56,201,118,.14); color: var(--ok); }
+        .badge.bad { background: rgba(255,107,107,.14); color: var(--bad); }
+        .grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 14px; margin-bottom: 14px; }
+        .card { background: linear-gradient(180deg, rgba(255,255,255,.025), transparent), var(--panel); border: 1px solid var(--line); border-radius: 12px; padding: 18px 20px; margin-bottom: 14px; }
+        .label { color: var(--muted); font-size: 12px; text-transform: uppercase; letter-spacing: .8px; margin-bottom: 8px; }
+        .big { font-size: 28px; font-weight: 700; color: var(--accent); margin-bottom: 4px; }
+        .mono { font-family: Consolas, "Courier New", monospace; font-size: 13px; color: #cfe3f5; word-break: break-all; }
+        pre { margin: 8px 0 0; padding: 12px 14px; border-radius: 8px; background: #0a121a; border: 1px solid #1f2c3a; color: #a9d5ff; font-family: Consolas, "Courier New", monospace; font-size: 12px; overflow: auto; }
+        .links { display: flex; flex-wrap: wrap; gap: 10px; }
+        .links a { color: #dff2ff; text-decoration: none; padding: 10px 16px; border-radius: 8px; border: 1px solid #2b4a63; background: #142333; font-size: 13px; }
+        .links a:hover { border-color: var(--accent); background: #183047; }
+        .logout { border: 1px solid #2b3b4b; background: #142333; color: #b9cbdc; border-radius: 8px; padding: 8px 14px; font-size: 12px; cursor: pointer; }
+        .logout:hover { border-color: var(--bad); color: var(--bad); }
+        .plc-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 14px; margin-bottom: 12px; }
+        .sim-row { display: flex; flex-wrap: wrap; gap: 12px; }
+        .sim-row label { color: var(--muted); font-size: 12px; display: flex; flex-direction: column; gap: 6px; }
+        .sim-row input { padding: 9px 10px; background: #0b141d; border: 1px solid #2b3b4b; border-radius: 7px; color: var(--text); min-width: 220px; }
+        @media (max-width: 760px) { .plc-grid { grid-template-columns: 1fr; } }
+        footer { color: var(--muted); font-size: 12px; margin-top: 18px; text-align: right; }
+        @media (max-width: 760px) { .grid { grid-template-columns: 1fr; } header { flex-direction: column; } }
+    </style>
+</head>
+<body>
+    <div class="wrap">
+        <header>
+            <div>
+                <h1>MES 工站网关</h1>
+                <div class="muted">本地页面 + 反向代理 + 工站身份</div>
+            </div>
+            <div style="display:flex;align-items:center;gap:10px">
+                <span id="online" class="badge">检测中</span>
+                <button class="logout" onclick="logout()">退出登录</button>
+            </div>
+        </header>
+
+        <section class="grid">
+            <div class="card">
+                <div class="label">当前工站</div>
+                <div id="station" class="big">-</div>
+                <div id="stationName" class="muted">-</div>
+            </div>
+            <div class="card">
+                <div class="label">MES.Server</div>
+                <div id="server" class="mono">-</div>
+                <div id="serverState" class="muted">-</div>
+            </div>
+            <div class="card">
+                <div class="label">MES.Web</div>
+                <div id="web" class="mono">-</div>
+                <div class="muted">通过网关访问</div>
+            </div>
+        </section>
+
+        <section class="card">
+            <h2>工站身份注入</h2>
+            <p class="muted">转发到 MES 的 API、SignalR 和页面请求会携带本工站身份：</p>
+            <pre id="identity">-</pre>
+        </section>
+
+        <section class="card">
+            <h2>PLC 设备</h2>
+            <div class="plc-grid">
+                <div><div class="label">协议</div><div id="plcProtocol" class="mono">-</div></div>
+                <div><div class="label">连接</div><div id="plcConnected" class="mono">-</div></div>
+                <div><div class="label">状态</div><div id="plcState" class="mono">-</div></div>
+                <div><div class="label">最近触发</div><div id="plcTrigger" class="mono">-</div></div>
+                <div><div class="label">结果</div><div id="plcResult" class="mono">-</div></div>
+                <div><div class="label">OK / NG</div><div id="plcCounts" class="mono">-</div></div>
+            </div>
+            <pre id="plcTags">-</pre>
+        </section>
+
+        <section class="card">
+            <h2>模拟 PLC 请求</h2>
+            <div class="sim-row">
+                <label>产品主码 <input id="simUnit" value="MAIN000001" /></label>
+                <label>托盘码 <input id="simPallet" value="PL000001" /></label>
+            </div>
+            <div class="links" style="margin-top:12px">
+                <a href="javascript:void(0)" onclick="simulateLoad()">模拟 Load 请求</a>
+                <a href="javascript:void(0)" onclick="simulateUnload()">模拟 Unload 请求</a>
+                <a href="javascript:void(0)" onclick="resetRequests()">复位请求位</a>
+            </div>
+            <div id="plcMsg" class="muted" style="margin-top:10px"></div>
+        </section>
+
+        <section class="card">
+            <h2>页面入口</h2>
+            <div class="links">
+                <a id="monitorLink" href="/monitor">进入本工站监控</a>
+                <a href="/">完整 MES 页面</a>
+                <a href="/config">系统配置</a>
+            </div>
+        </section>
+
+        <footer>最后刷新：<span id="time">-</span></footer>
+    </div>
+
+    <script>
+        const onlineEl = document.getElementById('online');
+        const stationEl = document.getElementById('station');
+        const stationNameEl = document.getElementById('stationName');
+        const serverEl = document.getElementById('server');
+        const serverStateEl = document.getElementById('serverState');
+        const webEl = document.getElementById('web');
+        const identityEl = document.getElementById('identity');
+        const timeEl = document.getElementById('time');
+        const monitorLink = document.getElementById('monitorLink');
+        const plcProtocolEl = document.getElementById('plcProtocol');
+        const plcConnectedEl = document.getElementById('plcConnected');
+        const plcStateEl = document.getElementById('plcState');
+        const plcTriggerEl = document.getElementById('plcTrigger');
+        const plcResultEl = document.getElementById('plcResult');
+        const plcCountsEl = document.getElementById('plcCounts');
+        const plcTagsEl = document.getElementById('plcTags');
+        const plcMsgEl = document.getElementById('plcMsg');
+
+        async function refresh() {
+            try {
+                const resp = await fetch('/local-api/status', { cache: 'no-store' });
+                if (!resp.ok) throw new Error('HTTP ' + resp.status);
+                const data = await resp.json();
+
+                stationEl.textContent = data.station.line + ' / ' + data.station.stationNo;
+                stationNameEl.textContent = data.station.name || '';
+                serverEl.textContent = data.mes.server;
+                serverStateEl.textContent = data.mes.online ? '在线' : ('离线' + (data.mes.error ? '：' + data.mes.error : ''));
+                serverStateEl.style.color = data.mes.online ? 'var(--ok)' : 'var(--bad)';
+                webEl.textContent = data.mes.web;
+                monitorLink.href = '/monitor?line=' + encodeURIComponent(data.station.line) +
+                    '&station=' + encodeURIComponent(data.station.stationNo);
+
+                onlineEl.textContent = data.mes.online ? 'MES 在线' : 'MES 离线';
+                onlineEl.className = 'badge ' + (data.mes.online ? 'ok' : 'bad');
+
+                identityEl.textContent =
+                    'X-MES-Line: ' + data.station.line + '\n' +
+                    'X-MES-Station: ' + data.station.stationNo + '\n' +
+                    'X-MES-Gateway: edge';
+
+                timeEl.textContent = new Date(data.gateway.time).toLocaleString();
+            } catch (e) {
+                onlineEl.textContent = '网关状态异常';
+                onlineEl.className = 'badge bad';
+                serverStateEl.textContent = String(e);
+                serverStateEl.style.color = 'var(--bad)';
+                timeEl.textContent = new Date().toLocaleString();
+            }
+        }
+
+        async function refreshPlc() {
+            try {
+                const resp = await fetch('/local-api/plc/status', { cache: 'no-store' });
+                if (!resp.ok) throw new Error('HTTP ' + resp.status);
+                const data = await resp.json();
+                const st = data.status || {};
+                plcProtocolEl.textContent = data.protocol || '-';
+                plcConnectedEl.textContent = data.connected ? '已连接' : '未连接';
+                plcConnectedEl.style.color = data.connected ? 'var(--ok)' : 'var(--bad)';
+                plcStateEl.textContent = st.state || '-';
+                plcTriggerEl.textContent = st.lastTrigger || '-';
+                plcResultEl.textContent = st.lastResult || '-';
+                plcResultEl.style.color = st.lastResult === 'OK' ? 'var(--ok)' : (st.lastResult ? 'var(--bad)' : 'var(--text)');
+                plcCountsEl.textContent = (st.okCount || 0) + ' / ' + (st.ngCount || 0) + (st.errorCount ? ' / E' + st.errorCount : '');
+                const keys = ['LoadRequest', 'LoadAck', 'LoadResult', 'UnloadRequest', 'UnloadAck', 'UnloadResult'];
+                plcTagsEl.textContent = keys.map(k => k + ' = ' + ((data.tags && data.tags[k]) || '0')).join('\n');
+            } catch (e) {
+                plcConnectedEl.textContent = '状态异常';
+                plcConnectedEl.style.color = 'var(--bad)';
+                plcStateEl.textContent = String(e);
+            }
+        }
+
+        async function postJson(url, body) {
+            const resp = await fetch(url, {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify(body || {})
+            });
+            if (!resp.ok) throw new Error('HTTP ' + resp.status);
+            return await resp.json();
+        }
+
+        async function simulateLoad() {
+            try {
+                await postJson('/local-api/plc/simulate-load', {
+                    unitSN: document.getElementById('simUnit').value,
+                    palletSN: document.getElementById('simPallet').value,
+                    componentSN: 'RS000001'
+                });
+                plcMsgEl.textContent = '已发送模拟 Load 请求，等待 PLC 握手结果。';
+                setTimeout(refreshPlc, 800);
+            } catch (e) {
+                plcMsgEl.textContent = '模拟 Load 失败：' + e;
+            }
+        }
+
+        async function simulateUnload() {
+            try {
+                await postJson('/local-api/plc/simulate-unload', {
+                    unitSN: document.getElementById('simUnit').value,
+                    palletSN: document.getElementById('simPallet').value,
+                    componentSN: 'RS000001'
+                });
+                plcMsgEl.textContent = '已发送模拟 Unload 请求，等待 PLC 握手结果。';
+                setTimeout(refreshPlc, 800);
+            } catch (e) {
+                plcMsgEl.textContent = '模拟 Unload 失败：' + e;
+            }
+        }
+
+        async function resetRequests() {
+            try {
+                await postJson('/local-api/plc/reset', {});
+                plcMsgEl.textContent = '已复位请求位，等待网关清除 Ack。';
+                setTimeout(refreshPlc, 600);
+            } catch (e) {
+                plcMsgEl.textContent = '复位失败：' + e;
+            }
+        }
+
+        async function logout() {
+            await fetch('/logout', { method: 'POST' });
+            location.href = '/login';
+        }
+
+        refresh();
+        refreshPlc();
+        setInterval(refresh, 5000);
+        setInterval(refreshPlc, 2000);
+    </script>
+</body>
+</html>

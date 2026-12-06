@@ -1,0 +1,248 @@
+@inject MesConfigClient Mes
+
+<h1>工站配置</h1>
+<p>通用空框架：先添加产线，再在产线下添加工作位；添加工作位时默认自动绑定平台内置脚本（DefaultStnProcess），立即可跑通用三阶段流程。</p>
+
+<h2>添加产线</h2>
+<input type="text" @bind="newLineName" placeholder="产线名，如 LineA" />
+<button @onclick="AddLine">添加产线</button>
+@if (lineMsg != null)
+{
+    <p>@lineMsg</p>
+}
+@if (lines.Any())
+{
+    <table border="1" cellspacing="0" cellpadding="4">
+        <thead>
+            <tr><th>产线名称</th></tr>
+        </thead>
+        <tbody>
+            @foreach (var line in lines)
+            {
+                <tr><td>@line</td></tr>
+            }
+        </tbody>
+    </table>
+}
+else
+{
+    <p>尚未添加任何产线。</p>
+}
+
+<h2>添加工作位</h2>
+<p>选择产线并输入工作位号；脚本选择第一项为"默认脚本（自动生成，DefaultStnProcess）"，其后为从 plugins 目录扫描到的插件脚本（可点击"重新扫描"热刷新插件）。</p>
+<select @bind="selectedLine">
+    @if (!lines.Any())
+    {
+        <option value="">请先添加产线</option>
+    }
+    @foreach (var line in lines)
+    {
+        <option value="@line">@line</option>
+    }
+</select>
+<input type="text" @bind="newStationNo" placeholder="工作位号，如 ST-10" />
+<select @bind="selectedScript">
+    <option value="@DefaultScriptIdx">默认脚本（自动生成，DefaultStnProcess）</option>
+    @for (var i = 0; i < _stationTypes.Count; i++)
+    {
+        <option value="@(i + 1)">@_stationTypes[i].Name</option>
+    }
+</select>
+<button @onclick="AddStation">添加工作位</button>
+<button @onclick="Refresh">重新扫描</button>
+@if (scanMsg != null)
+{
+    <p>@scanMsg</p>
+}
+@if (stationMsg != null)
+{
+    <p>@stationMsg</p>
+}
+@if (!string.IsNullOrEmpty(selectedLine))
+{
+    <h3>@selectedLine 下的工作位</h3>
+    <table border="1" cellspacing="0" cellpadding="4">
+        <thead>
+            <tr><th>产线</th><th>工作位号</th><th>脚本类型</th><th>状态</th></tr>
+        </thead>
+        <tbody>
+            @if (lineStations.Any())
+            {
+                @foreach (var st in lineStations)
+                {
+                    <tr>
+                        <td>@st.Line</td>
+                        <td>@st.StationNo</td>
+                        <td>@st.ScriptType</td>
+                        <td>@(st.Running ? "运行中" : "已停止")</td>
+                    </tr>
+                }
+            }
+            else
+            {
+                <tr><td colspan="4">该产线下暂无工作位。</td></tr>
+            }
+        </tbody>
+    </table>
+}
+
+<h2>产线运行状态</h2>
+@if (running.Any())
+{
+    <table border="1" cellspacing="0" cellpadding="4">
+        <thead>
+            <tr><th>产线</th><th>工站号</th><th>脚本类型</th><th>状态</th><th>操作</th></tr>
+        </thead>
+        <tbody>
+            @foreach (var st in running)
+            {
+                <tr>
+                    <td>@st.Line</td>
+                    <td>@st.StationNo</td>
+                    <td>@st.ScriptType</td>
+                    <td>@(st.Running ? "运行中" : "已停止")</td>
+                    <td>
+                        @if (st.Running)
+                        {
+                            <button @onclick="() => StopStationAsync(st)">关闭</button>
+                        }
+                        else
+                        {
+                            <button @onclick="() => StartStationAsync(st)">启动</button>
+                        }
+                    </td>
+                </tr>
+            }
+        </tbody>
+    </table>
+}
+else
+{
+    <p>当前没有运行中的工作位。</p>
+}
+
+@code {
+    private const int DefaultScriptIdx = 0;
+
+    private List<string> lines = new();
+    private List<PluginTypeDto> _stationTypes = new();
+    private List<StationDto> running = new();
+    private List<StationDto> lineStations = new();
+    private string newLineName = "";
+    private string selectedLine = "";
+    private string newStationNo = "";
+    private int selectedScript = DefaultScriptIdx;
+    private string? lineMsg;
+    private string? stationMsg;
+    private string? scanMsg;
+
+    protected override async Task OnInitializedAsync()
+    {
+        await RefreshAsync();
+        await LoadLinesAsync();
+        await LoadRunningAsync();
+        await LoadLineStationsAsync();
+    }
+
+    // 从 server 扫描 plugins 目录发现可用工站脚本类型（热部署：替换 DLL 后点"重新扫描"即可刷新）。
+    private async Task RefreshAsync()
+    {
+        _stationTypes = await Mes.GetPluginTypesAsync();
+        if (selectedScript > _stationTypes.Count)
+            selectedScript = DefaultScriptIdx;
+        scanMsg = $"已从 server 扫描 plugins，发现 {_stationTypes.Count} 个插件脚本类型。";
+    }
+
+    private Task Refresh() => RefreshAsync();
+
+    private async Task LoadLinesAsync()
+    {
+        lines = await Mes.GetLinesAsync() ?? new();
+        if (!string.IsNullOrEmpty(selectedLine) && !lines.Contains(selectedLine))
+            selectedLine = "";
+        await LoadLineStationsAsync();
+    }
+
+    private async Task LoadRunningAsync()
+    {
+        running = await Mes.GetRunningAsync();
+    }
+
+    private async Task LoadLineStationsAsync()
+    {
+        if (string.IsNullOrEmpty(selectedLine))
+        {
+            lineStations = new();
+            return;
+        }
+        var l = await Mes.GetLineAsync(selectedLine);
+        lineStations = l?.Stations.ToList() ?? new();
+    }
+
+    private async Task AddLine()
+    {
+        if (string.IsNullOrWhiteSpace(newLineName))
+        {
+            lineMsg = "请输入产线名。";
+            return;
+        }
+
+        try
+        {
+            await Mes.AddLineAsync(newLineName);
+            if (string.IsNullOrEmpty(selectedLine))
+                selectedLine = newLineName;
+            lineMsg = $"已添加产线 {newLineName}。";
+            newLineName = "";
+            await LoadLinesAsync();
+        }
+        catch (Exception ex) { lineMsg = $"添加失败：{ex.Message}"; }
+    }
+
+    private async Task AddStation()
+    {
+        if (string.IsNullOrWhiteSpace(selectedLine))
+        {
+            stationMsg = "请先添加并选择产线。";
+            return;
+        }
+        if (string.IsNullOrWhiteSpace(newStationNo))
+        {
+            stationMsg = "请输入工作位号。";
+            return;
+        }
+
+        string? scriptTypeFullName = null;
+        var scriptName = "DefaultStnProcess（默认脚本·自动生成）";
+        if (selectedScript != DefaultScriptIdx && selectedScript - 1 < _stationTypes.Count)
+        {
+            scriptTypeFullName = _stationTypes[selectedScript - 1].FullName;
+            scriptName = _stationTypes[selectedScript - 1].Name;
+        }
+
+        try
+        {
+            await Mes.AddStationAsync(selectedLine, newStationNo, scriptTypeFullName);
+            stationMsg = $"已在产线 {selectedLine} 添加工作位 {newStationNo}，脚本类型 {scriptName}。";
+            newStationNo = "";
+            await LoadLineStationsAsync();
+            await LoadRunningAsync();
+        }
+        catch (Exception ex) { stationMsg = $"添加失败：{ex.Message}"; }
+    }
+
+    private async Task StartStationAsync(StationDto s)
+    {
+        try { await Mes.StartStationAsync(s.Line, s.StationNo); }
+        catch (Exception ex) { stationMsg = $"启动失败：{ex.Message}"; }
+        await LoadRunningAsync();
+    }
+
+    private async Task StopStationAsync(StationDto s)
+    {
+        try { await Mes.StopStationAsync(s.Line, s.StationNo); }
+        catch (Exception ex) { stationMsg = $"停止失败：{ex.Message}"; }
+        await LoadRunningAsync();
+    }
+}

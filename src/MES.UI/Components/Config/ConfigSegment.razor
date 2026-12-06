@@ -1,0 +1,87 @@
+@inject MesConfigClient Mes
+
+<h2 style="margin-top:0">线体段配置 — @Line</h2>
+
+<div class="card">
+    <h3>添加线体段</h3>
+    <label class="fld">段代码 <input type="text" @bind="newCode" placeholder="如 SEG-1" @onkeydown="OnKeyDown" /></label>
+    <label class="fld">段名称 <input type="text" @bind="newName" placeholder="如 上料段" @onkeydown="OnKeyDown" /></label>
+    <button class="btn" @onclick="SaveSegment">添加 / 更新</button>
+    @if (msg != null)
+    {
+        <div class="msg @(msgIsErr ? "err" : "info")">@msg</div>
+    }
+</div>
+
+<div class="card">
+    <h3>线体段列表</h3>
+    @if (Segments.Any())
+    {
+        <table class="tbl">
+            <thead>
+                <tr><th style="width:180px">段代码</th><th>段名称</th><th style="width:90px">操作</th></tr>
+            </thead>
+            <tbody>
+                @foreach (var s in Segments)
+                {
+                    <tr>
+                        <td>@s.SegmentCode</td>
+                        <td>@s.SegmentName</td>
+                        <td><button class="btn sm danger" @onclick="() => Delete(s.SegmentCode)">删除</button></td>
+                    </tr>
+                }
+            </tbody>
+        </table>
+    }
+    else
+    {
+        <div class="empty">暂无线体段，请先添加。</div>
+    }
+</div>
+
+@code {
+    [Parameter] public string Line { get; set; } = "";
+    [Parameter] public List<LineSegmentDto> Segments { get; set; } = new();
+    [Parameter] public EventCallback OnDataChanged { get; set; }
+
+    private string newCode = "";
+    private string newName = "";
+    private string? msg;
+    private bool msgIsErr;
+
+    private async Task OnKeyDown(Microsoft.AspNetCore.Components.Web.KeyboardEventArgs e)
+    {
+        if (e.Key == "Enter") await SaveSegment();
+    }
+
+    private async Task SaveSegment()
+    {
+        if (string.IsNullOrWhiteSpace(newCode)) { Msg("请输入段代码。", true); return; }
+        try
+        {
+            await Mes.SaveSegmentAsync(Line, newCode.Trim(), newName.Trim());
+            Msg($"已保存线体段 {newCode.Trim()}。", false);
+            newCode = "";
+            newName = "";
+            await OnDataChanged.InvokeAsync();
+        }
+        catch (Exception ex) { Msg($"保存失败：{ex.Message}", true); }
+    }
+
+    private async Task Delete(string code)
+    {
+        try
+        {
+            await Mes.DeleteSegmentAsync(Line, code);
+            Msg($"已删除线体段 {code}。", false);
+            await OnDataChanged.InvokeAsync();
+        }
+        catch (Exception ex) { Msg($"删除失败：{ex.Message}", true); }
+    }
+
+    private void Msg(string m, bool err)
+    {
+        msg = m;
+        msgIsErr = err;
+    }
+}

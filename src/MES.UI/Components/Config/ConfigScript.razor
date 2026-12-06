@@ -1,0 +1,205 @@
+@using Microsoft.JSInterop
+@inject MesConfigClient Mes
+@inject IJSRuntime JS
+
+<h2 style="margin-top:0">脚本管理</h2>
+
+<div class="card">
+    <div class="row" style="align-items:center;gap:8px">
+        <span class="muted">只读浏览 MES.Scripts 源码；脚本修改后需重新编译并重启服务端。</span>
+        <span class="spacer"></span>
+        <button class="btn ghost sm" @onclick="RefreshAsync">刷新列表</button>
+        <button class="btn sm" disabled="@(string.IsNullOrEmpty(content))" @onclick="CopyCurrentAsync">复制当前脚本</button>
+        <button class="btn ghost sm" @onclick="CopyTemplateAsync">复制模板</button>
+    </div>
+    @if (msg != null)
+    {
+        <div class="msg @(msgIsErr ? "err" : "info")">@msg</div>
+    }
+</div>
+
+@if (files.Count == 0)
+{
+    <div class="card"><div class="empty">未找到脚本源码。请确认 MES.Scripts.FanLine / MES.Scripts.BydC 目录存在。</div></div>
+}
+else
+{
+    <div class="script-layout">
+        <div class="card script-file-list">
+            <h3>脚本文件</h3>
+            <table class="tbl">
+                <thead>
+                    <tr><th>分类</th><th>文件</th><th style="width:130px">更新时间</th><th style="width:80px">大小</th></tr>
+                </thead>
+                <tbody>
+                    @foreach (var f in files)
+                    {
+                        <tr class="@(IsSelected(f) ? "selected" : "")" @onclick="() => OpenAsync(f)" style="cursor:pointer">
+                            <td>@f.Category</td>
+                            <td>
+                                @f.FileName
+                                @if (f.IsTemplate)
+                                {
+                                    <span class="badge info" style="margin-left:6px">模板</span>
+                                }
+                            </td>
+                            <td>@f.LastWriteTime.ToString("MM-dd HH:mm")</td>
+                            <td>@FormatSize(f.Size)</td>
+                        </tr>
+                    }
+                </tbody>
+            </table>
+        </div>
+
+        <div class="card script-viewer">
+            <div class="row" style="align-items:center;gap:8px">
+                <h3 style="margin:0">
+                    @if (string.IsNullOrEmpty(selectedFileName))
+                    {
+                        <span>请选择脚本文件</span>
+                    }
+                    else
+                    {
+                        <span>@selectedCategory / @selectedFileName</span>
+                    }
+                </h3>
+                <span class="spacer"></span>
+                @if (contentLastWrite.HasValue)
+                {
+                    <span class="muted">更新于 @contentLastWrite.Value.ToString("yyyy-MM-dd HH:mm:ss")</span>
+                }
+            </div>
+            @if (content == null)
+            {
+                <div class="empty">请选择左侧脚本文件查看内容。</div>
+            }
+            else
+            {
+                <pre class="script-code">@content</pre>
+            }
+        </div>
+    </div>
+}
+
+@code {
+    private List<ScriptFileDto> files = new();
+    private string? selectedCategory;
+    private string? selectedFileName;
+    private string? content;
+    private DateTime? contentLastWrite;
+    private string? msg;
+    private bool msgIsErr;
+    private bool loading;
+
+    protected override async Task OnInitializedAsync() => await LoadListAsync();
+
+    private async Task RefreshAsync() => await LoadListAsync();
+
+    private async Task LoadListAsync()
+    {
+        if (loading) return;
+        loading = true;
+        try
+        {
+            files = await Mes.GetScriptsAsync();
+            if (files.Count == 0)
+            {
+                content = null;
+                selectedCategory = null;
+                selectedFileName = null;
+                return;
+            }
+            var current = files.FirstOrDefault(IsSelected) ?? files.First();
+            await OpenAsync(current);
+        }
+        catch (Exception ex)
+        {
+            Msg($"加载脚本列表失败：{ex.Message}", true);
+        }
+        finally
+        {
+            loading = false;
+        }
+    }
+
+    /// <summary>打开并读取脚本文件内容（只读）。</summary>
+    private async Task OpenAsync(ScriptFileDto file)
+    {
+        try
+        {
+            var dto = await Mes.GetScriptContentAsync(file.Category, file.FileName);
+            if (dto is null)
+            {
+                Msg($"脚本 {file.FileName} 不存在。", true);
+                return;
+            }
+            selectedCategory = dto.Category;
+            selectedFileName = dto.FileName;
+            content = dto.Content;
+            contentLastWrite = dto.LastWriteTime;
+            msg = null;
+        }
+        catch (Exception ex)
+        {
+            Msg($"读取脚本失败：{ex.Message}", true);
+        }
+    }
+
+    /// <summary>复制当前脚本全文。</summary>
+    private async Task CopyCurrentAsync()
+    {
+        if (string.IsNullOrEmpty(content)) return;
+        await CopyAsync(content, selectedFileName ?? "脚本");
+    }
+
+    /// <summary>复制标准工站模板 StnTemplate.cs。</summary>
+    private async Task CopyTemplateAsync()
+    {
+        try
+        {
+            var template = files.FirstOrDefault(x => x.IsTemplate)
+                ?? files.FirstOrDefault(x => x.FileName.Equals("StnTemplate.cs", StringComparison.OrdinalIgnoreCase));
+            if (template is null)
+            {
+                Msg("未找到脚本模板。", true);
+                return;
+            }
+            var dto = await Mes.GetScriptContentAsync(template.Category, template.FileName);
+            if (dto is null)
+            {
+                Msg("读取模板失败。", true);
+                return;
+            }
+            await CopyAsync(dto.Content, template.FileName);
+        }
+        catch (Exception ex)
+        {
+            Msg($"复制模板失败：{ex.Message}", true);
+        }
+    }
+
+    private async Task CopyAsync(string text, string label)
+    {
+        try
+        {
+            var ok = await JS.InvokeAsync<bool>("mesCopyText", text);
+            Msg(ok ? $"{label} 已复制到剪贴板。" : "复制失败，请手动选择代码复制。", !ok);
+        }
+        catch (Exception ex)
+        {
+            Msg($"复制失败：{ex.Message}", true);
+        }
+    }
+
+    private bool IsSelected(ScriptFileDto file)
+        => file.Category == selectedCategory && file.FileName == selectedFileName;
+
+    private static string FormatSize(long bytes)
+        => bytes < 1024 ? $"{bytes} B" : $"{bytes / 1024.0:0.0} KB";
+
+    private void Msg(string message, bool error)
+    {
+        msg = message;
+        msgIsErr = error;
+    }
+}

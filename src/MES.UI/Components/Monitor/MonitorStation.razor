@@ -1,0 +1,489 @@
+@using MES.Platform.Stations
+@inject MesClient Mes
+
+@if (data == null)
+{
+    <div class="card"><div class="empty">工站 @StationNo 不存在或暂无数据。</div></div>
+}
+else
+{
+    <div class="card grow stn-card">
+        <div class="row" style="align-items:center;gap:6px">
+            @if (ShowBack)
+            {
+                <button class="btn ghost sm" @onclick="() => OnBack.InvokeAsync()">返回</button>
+            }
+            <h3 style="margin:0">工站事件日志</h3>
+            <span class="console-count">@rows.Count</span>
+            <span class="spacer"></span>
+            <button class="btn sm" @onclick="() => stagePopup = true">三阶段操作</button>
+            <button class="btn ghost sm" @onclick="() => currPopup = true">当前单元</button>
+            <button class="btn ghost sm" @onclick="() => wipPopup = true">历史 WIP</button>
+            <button class="btn ghost sm" @onclick="() => unitsPopup = true">在产单元 (@data.StationUnits.Count())</button>
+        </div>
+        <div class="console-log stn-console">
+            @* 工站信息按日志行显示 *@
+            <div class="log-row"><span class="log-time">--</span><span class="log-lv log-lv-Success">[INFO]</span><span class="log-msg">产线 @data.Line · 工站 @data.StationNo · 工序 OP @data.Op</span></div>
+            <div class="log-row"><span class="log-time">--</span><span class="log-lv log-lv-Success">[INFO]</span><span class="log-msg">状态 @(data.Running ? "运行中" : "已停止") · 机型 @(string.IsNullOrEmpty(data.PartNo) ? "未选择" : data.PartNo) · 脚本 @data.ScriptType</span></div>
+            <div class="log-row"><span class="log-time">--</span><span class="log-lv log-lv-Success">[INFO]</span><span class="log-msg">OK @data.OkCount · NOK @data.NokCount · 当前单元 @data.CurrUnits.Count() · 历史 WIP @data.WipUnits.Count()</span></div>
+            <div class="log-row"><span class="log-time">--</span><span class="log-lv log-lv-Success">[INFO]</span><span class="log-msg">上次上料 @(string.IsNullOrEmpty(data.LastLoadUnit) ? "-" : data.LastLoadUnit) · 上次下料 @(string.IsNullOrEmpty(data.LastUnloadUnit) ? "-" : data.LastUnloadUnit)</span></div>
+            @if (!rows.Any())
+            {
+                <div style="color:#6b7a88;font-style:italic;padding-top:2px">暂无该工站日志。</div>
+            }
+            @* 合并后的事件日志：三阶段接口操作已与其"完成/判定"事件合并为一条，上层显示最终结果信息，点击行展开 API 详情与请求/响应 JSON *@
+            @foreach (var r in rows)
+            {
+                @if (r.Call != null)
+                {
+                    <div class="log-row apilog-row @(r.Call.IsSuccess ? "" : "apilog-err")" @onclick="() => ToggleApi(r.Call)">
+                        <span class="log-time">@r.At.ToString("MM-dd HH:mm:ss.fff")</span>
+                        <span class="log-lv log-lv-@r.Level">[@r.Level]</span>
+                        @if (!string.IsNullOrEmpty(r.UnitSN))
+                        {
+                            <span class="log-sn">@r.UnitSN</span>
+                        }
+                        <span class="log-msg">@r.Message</span>
+                        @if (IsApiOpen(r.Call))
+                        {
+                            <div class="apilog-json">
+                                <div class="apilog-summary">
+                                    <span class="log-method">@r.Call.Method</span>
+                                    <span class="log-url">@r.Call.Url</span>
+                                    <span class="log-code @(r.Call.IsSuccess ? "code-ok" : "code-err")">@r.Call.StatusCode</span>
+                                </div>
+                                <div class="apilog-label">请求</div>
+                                <pre>@r.Call.RequestJson</pre>
+                                <div class="apilog-label">响应</div>
+                                <pre>@r.Call.ResponseJson</pre>
+                            </div>
+                        }
+                    </div>
+                }
+                else
+                {
+                    <div class="log-row" title="@r.Message">
+                        <span class="log-time">@r.At.ToString("MM-dd HH:mm:ss.fff")</span>
+                        <span class="log-lv log-lv-@r.Level">[@r.Level]</span>
+                        @if (!string.IsNullOrEmpty(r.UnitSN))
+                        {
+                            <span class="log-sn">@r.UnitSN</span>
+                        }
+                        <span class="log-msg">@r.Message</span>
+                    </div>
+                }
+            }
+        </div>
+    </div>
+
+    @if (stagePopup)
+    {
+        <ModalDialog Title="工站操作（模拟三阶段）" Visible="true" OnClose="() => stagePopup = false">
+            <div class="stage-row">
+                <label class="fld">条码 <input type="text" @bind="unitSn" placeholder="输入条码" /></label>
+                <label class="fld">托盘码（可选） <input type="text" @bind="palletSn" placeholder="输入托盘码" /></label>
+                <label class="fld">零件码（多个用逗号分隔） <input type="text" @bind="componentSnText" placeholder="如 RS0001,IC0002" /></label>
+                <label style="display:flex;align-items:center;gap:4px;font-size:12px;color:#9fb0c0">
+                    <input type="checkbox" @bind="requireLoadOk" /> 要求 Load OK
+                </label>
+                <div class="stage-btns">
+                    <button class="btn" @onclick="Load">上料 Load</button>
+                    <button class="btn ghost" @onclick="Assemble">装配 Assemble</button>
+                    <button class="btn ghost" @onclick="QueryNext">查询下一站</button>
+                    <button class="btn ok" @onclick="() => Unload(true)">下料 OK</button>
+                    <button class="btn danger" @onclick="() => Unload(false)">下料 NOK</button>
+                </div>
+            </div>
+            @if (nextStation != null)
+            {
+                <div class="msg info" style="margin-top:8px">工艺路由预览：本工站下一工站为 <strong>@nextStation</strong>。</div>
+            }
+            @if (nextStepResult != null)
+            {
+                <div class="msg @(nextStepErr ? "err" : "info")" style="margin-top:8px">@nextStepResult</div>
+            }
+            @if (msg != null)
+            {
+                <div class="msg @(msgIsErr ? "err" : "info")" style="margin-top:8px">@msg</div>
+            }
+            <ApiJsonView Call="currentCall" MesBase="Mes.BaseUrl" />
+
+            <div class="api-tpl">
+                <div class="tpl-note">三阶段端点请求 / 响应 JSON 样例，与工位上位机实际收发报文一致。条码类型由机型码定义自动识别；Load 只校验，绑定数据由 Unload 脚本上载。</div>
+                @foreach (var s in apiSamples)
+                {
+                    <div class="api-card" style="margin-top:8px">
+                        <div class="api-card-head">
+                            <span class="badge info">@s.Method</span>
+                            <code class="api-url">@s.Url</code>
+                            <span class="badge @(s.StatusCode >= 300 ? "nok" : "ok")">HTTP @s.StatusCode</span>
+                        </div>
+                        <div class="api-body">
+                            <div class="api-label">请求 Request</div>
+                            <pre class="api-json">@JsonHighlight.Highlight(s.RequestJson)</pre>
+                            <div class="api-label">响应 Response</div>
+                            <pre class="api-json">@JsonHighlight.Highlight(s.ResponseJson)</pre>
+                        </div>
+                    </div>
+                }
+            </div>
+        </ModalDialog>
+    }
+
+    @if (currPopup)
+    {
+        <ModalDialog Title="当前单元" Visible="true" OnClose="() => currPopup = false">
+            <div class="vstack">
+                @foreach (var u in data.CurrUnits)
+                {
+                    <span>@u</span>
+                }
+            </div>
+            @if (!data.CurrUnits.Any())
+            {
+                <div class="empty">暂无当前单元。</div>
+            }
+        </ModalDialog>
+    }
+
+    @if (wipPopup)
+    {
+        <ModalDialog Title="历史 WIP" Visible="true" OnClose="() => wipPopup = false">
+            <div class="vstack">
+                @foreach (var u in data.WipUnits.Take(50))
+                {
+                    <span>@u</span>
+                }
+            </div>
+            @if (!data.WipUnits.Any())
+            {
+                <div class="empty">暂无历史 WIP。</div>
+            }
+        </ModalDialog>
+    }
+
+    @if (unitsPopup)
+    {
+        <ModalDialog Title="在产单元（数据库）" Visible="true" OnClose="() => unitsPopup = false">
+            @if (data.StationUnits.Any())
+            {
+                <table class="tbl">
+                    <thead><tr><th>条码</th><th>机型</th><th>当前工序</th><th>上料时间</th><th>下料时间</th></tr></thead>
+                    <tbody>
+                        @foreach (var u in data.StationUnits)
+                        {
+                            <tr>
+                                <td>@u.UnitSN</td>
+                                <td>@u.PartNo</td>
+                                <td>@u.CurrentOp</td>
+                                <td>@(u.LastLoadTime?.ToString("MM-dd HH:mm:ss"))</td>
+                                <td>@(u.LastUnloadTime?.ToString("MM-dd HH:mm:ss"))</td>
+                            </tr>
+                        }
+                    </tbody>
+                </table>
+            }
+            else
+            {
+                <div class="empty">暂无在产单元。</div>
+            }
+        </ModalDialog>
+    }
+}
+
+@code {
+    [Parameter] public string Line { get; set; } = "";
+    [Parameter] public string StationNo { get; set; } = "";
+    [Parameter] public EventCallback OnBack { get; set; }
+    [Parameter] public bool ShowBack { get; set; } = true;
+
+    /// <summary>操作异常/刷新失败上报宿主侧边控制台。</summary>
+    [Parameter] public EventCallback<ClientLogInfo> OnConsoleLog { get; set; }
+
+    private MonitorStationDetailDto? data;
+    private string unitSn = "";
+    private string palletSn = "";
+    private string componentSnText = "";
+    private bool requireLoadOk = true;
+    private string? nextStation;
+    private string? nextStepResult;
+    private bool nextStepErr;
+    private string? msg;
+    private bool msgIsErr;
+    private ApiCallRecord? currentCall;
+    private bool currPopup;
+    private bool wipPopup;
+    private bool unitsPopup;
+    private bool stagePopup;
+    /// <summary>本工站事件日志（跟随工站，全部显示不做筛选）。</summary>
+    private List<MonitorLogDto> entries = new();
+    /// <summary>本工站三阶段接口调用记录（含条码与请求/响应 JSON），供与事件日志合并展示。</summary>
+    private readonly List<(DateTime At, ApiCallRecord Call, string UnitSN)> apiCalls = new();
+    /// <summary>合并后的事件行（普通事件 / 三阶段接口操作），日志渲染的唯一数据源。</summary>
+    private List<StnLogRow> rows = new();
+    private readonly HashSet<ApiCallRecord> _openApi = new();
+    private CancellationTokenSource? _cts;
+
+    /// <summary>
+    /// 接口样例（工位上位机对接参考）：复用 <see cref="ApiCallRecord"/> 结构，按卡片展示 method / 完整 URL / HTTP 状态 / 请求与响应 JSON。
+    /// Url 中 {stationNo} 为占位符，上位机按实际工站号替换；JSON 与上位机实际收发报文一致。
+    /// </summary>
+    private static readonly ApiCallRecord[] apiSamples =
+    {
+        new("POST", "/api/stations/{stationNo}/load",
+            "{\"unitSn\":\"123456\",\"partNo\":\"BYD-C-A\",\"palletSN\":\"PL000001\",\"componentSN\":[\"RS000001\"]}", 202,
+            "{\"stationNo\":\"Stn10\",\"stage\":\"load\",\"message\":\"已将条码 123456 触发 Load（入队异步执行，机型 BYD-C-A）。\"}", ""),
+        new("POST", "/api/stations/{stationNo}/assemble",
+            "{\"unitSn\":\"123456\",\"componentSn\":[\"SUB-1001\",\"SUB-1002\"]}", 202,
+            "{\"stationNo\":\"Stn10\",\"stage\":\"assemble\",\"message\":\"已将 2 个零件码标定到主条码 123456。\"}", ""),
+        new("GET", "/api/nextstep?unitSN=123456",
+            "（GET 无请求体，查询参数 unitSN=123456）", 200,
+            "{\"unitSN\":\"123456\",\"partNo\":\"BYD-C-A\",\"nextStationNo\":\"Stn20\"}", ""),
+        new("POST", "/api/stations/{stationNo}/unload",
+            "{\"unitSn\":\"123456\",\"isOk\":true,\"requireLoadOk\":true,\"palletSN\":\"PL000001\",\"componentSN\":[\"RS000001\"]}", 202,
+            "{\"stationNo\":\"Stn10\",\"stage\":\"unload\",\"message\":\"已触发条码 123456 的 Unload（入队异步执行）。\"}", ""),
+        new("POST", "/api/stations/{stationNo}/load",
+            "{\"unitSn\":\"123456\",\"partNo\":\"BYD-C-A\"}", 400,
+            "{\"message\":\"上料校验失败：新条码 123456 只能在该机型首工序 OP10 上料，当前工站 Stn80 工序为 OP30。\"}", ""),
+    };
+
+    protected override async Task OnInitializedAsync()
+    {
+        _cts = new CancellationTokenSource();
+        await RefreshAsync();
+        _ = LoopAsync(_cts.Token);
+    }
+
+    private async Task RefreshAsync()
+    {
+        // 参数缺失（直接点「工站详情」导航进入）时不再发起非法 URL 请求，避免 404 异常中断电路
+        if (string.IsNullOrEmpty(Line) || string.IsNullOrEmpty(StationNo)) { data = null; return; }
+        data = await Mes.GetMonitorStationAsync(Line, StationNo);
+        if (data != null)
+        {
+            nextStation = await Mes.GetNextStationAsync(Line, StationNo, data.PartNo);
+            // 事件日志跟随工站：只取本工站记录，全部显示不做筛选
+            entries = await Mes.GetStationLogsAsync(take: 100, station: StationNo);
+            // 事件与接口调用合并为统一展示行
+            rows = BuildRows();
+        }
+    }
+
+    private async Task LoopAsync(CancellationToken ct)
+    {
+        try
+        {
+            while (!ct.IsCancellationRequested)
+            {
+                await Task.Delay(3000, ct);
+                await SafeRefreshAsync();
+                await InvokeAsync(StateHasChanged);
+            }
+        }
+        catch (OperationCanceledException) { }
+    }
+
+    /// <summary>轮询刷新：捕获一切异常，避免 server 短暂异常或非法请求导致 circuit 终止。</summary>
+    private async Task SafeRefreshAsync()
+    {
+        try { await RefreshAsync(); }
+        catch (Exception ex) { Msg($"刷新失败：{ex.Message}", true); }
+    }
+
+    private async Task Load()
+    {
+        if (string.IsNullOrWhiteSpace(unitSn)) { Msg("请输入条码。", true); return; }
+        try
+        {
+            var pno = string.IsNullOrWhiteSpace(data?.PartNo) ? null : data.PartNo;
+            var pallet = string.IsNullOrWhiteSpace(palletSn) ? null : palletSn.Trim();
+            var call = await Mes.SendLoadAsync(StationNo, unitSn, pno, pallet, ParseComponents());
+            currentCall = call;
+            RecordApiCall(call, unitSn);
+            Msg(call.Message, !call.IsSuccess);
+            if (call.IsSuccess)
+            {
+                unitSn = "";
+                palletSn = "";
+                componentSnText = "";
+            }
+            await RefreshAsync();
+        }
+        catch (Exception ex)
+        {
+            Msg($"上料失败：{ex.Message}", true);
+            await OnConsoleLog.InvokeAsync(new ClientLogInfo(nameof(StnLogLevel.Error), $"上料失败 {StationNo}: {ex.Message}"));
+        }
+    }
+
+    /// <summary>装配：把逗号分隔的零件码提交到当前工站，服务端按机型零件码规则校验。</summary>
+    private async Task Assemble()
+    {
+        if (string.IsNullOrWhiteSpace(unitSn)) { Msg("请输入条码。", true); return; }
+        var components = ParseComponents();
+        if (components.Length == 0) { Msg("请输入零件码。", true); return; }
+        try
+        {
+            var call = await Mes.SendAssembleAsync(StationNo, unitSn, components);
+            currentCall = call;
+            RecordApiCall(call, unitSn);
+            Msg(call.Message, !call.IsSuccess);
+            componentSnText = "";
+            await RefreshAsync();
+        }
+        catch (Exception ex)
+        {
+            Msg($"装配失败：{ex.Message}", true);
+            await OnConsoleLog.InvokeAsync(new ClientLogInfo(nameof(StnLogLevel.Error), $"装配失败 {StationNo}: {ex.Message}"));
+        }
+    }
+
+    /// <summary>把逗号/分号/空格分隔的零件码文本拆成数组。</summary>
+    private string[] ParseComponents() =>
+        (componentSnText ?? "")
+            .Split(new[] { ',', ';', ' ', '\n', '\r', '\t' }, StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
+            .ToArray();
+
+    private async Task QueryNext()
+    {
+        if (string.IsNullOrWhiteSpace(unitSn)) { Msg("请输入条码。", true); return; }
+        try
+        {
+            var (partNo, nextStn) = await Mes.QueryNextStationAsync(unitSn);
+            if (string.IsNullOrEmpty(partNo))
+            {
+                nextStepErr = true;
+                nextStepResult = $"未找到条码 {unitSn} 的在制记录。";
+            }
+            else
+            {
+                nextStepErr = false;
+                nextStepResult = $"条码 {unitSn} 的机型为 {partNo}，下一工站为 {(string.IsNullOrEmpty(nextStn) ? "无（产线末站）" : nextStn)}。";
+            }
+            Msg(nextStepResult, nextStepErr);
+            await RefreshAsync();
+        }
+        catch (Exception ex)
+        {
+            nextStepErr = true;
+            nextStepResult = $"查询失败：{ex.Message}";
+            Msg(nextStepResult, true);
+            await OnConsoleLog.InvokeAsync(new ClientLogInfo(nameof(StnLogLevel.Error), $"查询下一站失败 {StationNo}: {ex.Message}"));
+        }
+    }
+
+    private async Task Unload(bool isOk)
+    {
+        if (string.IsNullOrWhiteSpace(unitSn)) { Msg("请输入条码。", true); return; }
+        try
+        {
+            var pallet = string.IsNullOrWhiteSpace(palletSn) ? null : palletSn.Trim();
+            var call = await Mes.SendUnloadAsync(StationNo, unitSn, isOk, pallet, ParseComponents(), requireLoadOk);
+            currentCall = call;
+            RecordApiCall(call, unitSn);
+            Msg(call.Message, !call.IsSuccess);
+            if (call.IsSuccess)
+            {
+                unitSn = "";
+                palletSn = "";
+                componentSnText = "";
+            }
+            await RefreshAsync();
+        }
+        catch (Exception ex)
+        {
+            Msg($"下料失败：{ex.Message}", true);
+            await OnConsoleLog.InvokeAsync(new ClientLogInfo(nameof(StnLogLevel.Error), $"下料失败 {StationNo}: {ex.Message}"));
+        }
+    }
+
+    /// <summary>记录本工站接口调用（最近 N 条），供工站事件日志合并展示请求/响应 JSON。</summary>
+    private void RecordApiCall(ApiCallRecord call, string unitSn)
+    {
+        apiCalls.Insert(0, (DateTime.Now, call, unitSn));
+        if (apiCalls.Count > 20) apiCalls.RemoveAt(apiCalls.Count - 1);
+        rows = BuildRows();
+    }
+
+    private void ToggleApi(ApiCallRecord call)
+    {
+        if (!_openApi.Add(call)) _openApi.Remove(call);
+    }
+
+    private bool IsApiOpen(ApiCallRecord call) => _openApi.Contains(call);
+
+    /// <summary>
+    /// 合并事件日志与接口调用为统一展示行：
+    /// 每条阶段接口调用与其"完成/判定"事件（同条码、触发后到达、阶段一致、时间最近）合并为一条，
+    /// 上层显示最终结果信息，点击展开 API 详情；无对应完成事件（事件未到达）时按接口信息兜底显示。
+    /// </summary>
+    private List<StnLogRow> BuildRows()
+    {
+        var result = new List<StnLogRow>();
+        var usedEntry = new HashSet<MonitorLogDto>();
+        foreach (var (at, call, unitSn) in apiCalls)
+        {
+            var stage = StageOf(call.Url);
+            var entry = entries
+                .Where(e => e.UnitSN == unitSn
+                    && e.At >= at.AddSeconds(-3)
+                    && e.At <= at.AddSeconds(120)
+                    && IsCompletion(e.Message)
+                    && MatchesStage(stage, e.Message))
+                .OrderBy(e => (e.At - at).Duration())
+                .FirstOrDefault();
+            if (entry != null)
+            {
+                result.Add(new StnLogRow(entry.At, entry.Level, entry.UnitSN, entry.Message, call));
+                usedEntry.Add(entry);
+            }
+            else
+            {
+                // 完成事件尚未到达：按接口返回信息兜底展示
+                result.Add(new StnLogRow(at, call.IsSuccess ? nameof(StnLogLevel.Success) : nameof(StnLogLevel.Error), unitSn, call.Message, call));
+            }
+        }
+        foreach (var e in entries)
+        {
+            if (usedEntry.Contains(e)) continue;
+            result.Add(new StnLogRow(e.At, e.Level, e.UnitSN, e.Message, null));
+        }
+        return result.OrderByDescending(r => r.At).ToList();
+    }
+
+    /// <summary>判断事件消息是否为三阶段操作的最终结果（完成或 NOK 判定）。</summary>
+    private static bool IsCompletion(string msg) =>
+        msg.Contains("完成", StringComparison.Ordinal) || msg.Contains("判定 NOK", StringComparison.Ordinal);
+
+    /// <summary>从接口 URL 末段解析阶段（load/next/unload）。</summary>
+    private static string StageOf(string url)
+    {
+        var seg = url.Split('/', StringSplitOptions.RemoveEmptyEntries);
+        return seg.Length == 0 ? "" : seg[^1].ToLowerInvariant();
+    }
+
+    /// <summary>事件消息是否对应当前接口阶段。</summary>
+    private static bool MatchesStage(string stage, string msg) =>
+        stage switch
+        {
+            "load" => msg.Contains("Load", StringComparison.OrdinalIgnoreCase),
+            "unload" => msg.Contains("Unload", StringComparison.OrdinalIgnoreCase),
+            _ => false
+        };
+
+    private void Msg(string m, bool err)
+    {
+        msg = m;
+        msgIsErr = err;
+    }
+
+    public ValueTask DisposeAsync()
+    {
+        _cts?.Cancel();
+        _cts?.Dispose();
+        return ValueTask.CompletedTask;
+    }
+
+    /// <summary>合并后的事件行：Call 为空表示普通事件；非空表示三阶段接口操作（点击行展开 API 详情）。</summary>
+    private sealed record StnLogRow(DateTime At, string Level, string UnitSN, string Message, ApiCallRecord? Call);
+}

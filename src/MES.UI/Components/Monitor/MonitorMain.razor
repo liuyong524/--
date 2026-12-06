@@ -1,0 +1,77 @@
+@inject MesClient Mes
+
+<div class="card">
+    <div class="hscroll">
+        @foreach (var l in lines)
+        {
+            <div class="line-selector @(SelectedLine == l.Line ? "selected" : "")" @onclick="() => OnSelect.InvokeAsync(l.Line)">
+                <div class="line-name">@l.Line</div>
+                <div class="line-status">工站 @l.Stations.Count() · 运行 @(l.Stations.Count(s => s.Running))</div>
+            </div>
+        }
+        @if (lines.Count == 0)
+        {
+            <span class="empty">暂无产线配置，请先在「配置」中添加产线与工站。</span>
+        }
+    </div>
+</div>
+
+@code {
+    [Parameter] public string SelectedLine { get; set; } = "";
+    [Parameter] public EventCallback<string> OnSelect { get; set; }
+
+    private List<LineDto> lines = new();
+    private CancellationTokenSource? _cts;
+
+    protected override async Task OnInitializedAsync()
+    {
+        _cts = new CancellationTokenSource();
+        await RefreshAsync();
+        _ = LoopAsync(_cts.Token);
+    }
+
+    private async Task RefreshAsync()
+    {
+        lines = await LoadLinesAsync();
+    }
+
+    private async Task<List<LineDto>> LoadLinesAsync()
+    {
+        var names = await Mes.GetLinesAsync() ?? new();
+        var result = new List<LineDto>();
+        foreach (var name in names)
+        {
+            var l = await Mes.GetLineAsync(name);
+            if (l != null) result.Add(l);
+        }
+        return result;
+    }
+
+    private async Task LoopAsync(CancellationToken ct)
+    {
+        try
+        {
+            while (!ct.IsCancellationRequested)
+            {
+                await Task.Delay(3000, ct);
+                await SafeRefreshAsync();
+                await InvokeAsync(StateHasChanged);
+            }
+        }
+        catch (OperationCanceledException) { }
+    }
+
+    /// <summary>轮询刷新：捕获一切异常，避免 server 短暂异常导致 circuit 终止。</summary>
+    private async Task SafeRefreshAsync()
+    {
+        try { await RefreshAsync(); }
+        catch (Exception) { /* 轮询失败静默，下一轮重试 */ }
+    }
+
+    public ValueTask DisposeAsync()
+    {
+        _cts?.Cancel();
+        _cts?.Dispose();
+        return ValueTask.CompletedTask;
+    }
+}

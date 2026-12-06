@@ -1,0 +1,96 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>工站登录 - MES 边缘网关</title>
+    <style>
+        :root {
+            --bg: #0b1118;
+            --panel: #121c26;
+            --line: #243241;
+            --text: #dbe7f3;
+            --muted: #8194a8;
+            --accent: #35b8ff;
+            --bad: #ff6b6b;
+        }
+        * { box-sizing: border-box; }
+        body {
+            margin: 0;
+            min-height: 100vh;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            background: radial-gradient(circle at 50% 0%, #162534 0%, var(--bg) 60%);
+            color: var(--text);
+            font-family: "Segoe UI", "Microsoft YaHei", Arial, sans-serif;
+        }
+        .box {
+            width: min(420px, calc(100vw - 32px));
+            background: var(--panel);
+            border: 1px solid var(--line);
+            border-radius: 14px;
+            padding: 30px 30px 26px;
+            box-shadow: 0 24px 60px rgba(0, 0, 0, .35);
+        }
+        h1 { margin: 0 0 6px; font-size: 22px; }
+        .sub { color: var(--muted); font-size: 13px; margin-bottom: 24px; }
+        label { display: block; color: var(--muted); font-size: 12px; margin: 14px 0 6px; letter-spacing: .5px; }
+        input {
+            width: 100%;
+            padding: 11px 12px;
+            border-radius: 8px;
+            border: 1px solid #2b3b4b;
+            background: #0b141d;
+            color: var(--text);
+            font-size: 14px;
+            outline: none;
+        }
+        input:focus { border-color: var(--accent); }
+        button {
+            width: 100%;
+            margin-top: 20px;
+            padding: 11px 14px;
+            border: 0;
+            border-radius: 8px;
+            background: var(--accent);
+            color: #04121c;
+            font-weight: 700;
+            font-size: 14px;
+            cursor: pointer;
+        }
+        button:hover { filter: brightness(1.08); }
+        .error {
+            display: none;
+            margin-top: 14px;
+            padding: 9px 12px;
+            border-radius: 8px;
+            background: rgba(255, 107, 107, .12);
+            color: var(--bad);
+            font-size: 13px;
+        }
+        .tip { color: var(--muted); font-size: 12px; margin-top: 18px; line-height: 1.6; }
+    </style>
+</head>
+<body>
+    <div class="box">
+        <h1>工站登录</h1>
+        <div class="sub">MES 边缘网关 · 请输入本站登录 Token</div>
+
+        <form method="post" action="/login">
+            <label for="token">登录 Token</label>
+            <input id="token" name="token" type="password" autocomplete="off" autofocus placeholder="请输入工站 Token" />
+            <button type="submit">登 录</button>
+        </form>
+
+        <div id="error" class="error">Token 不正确，请重新输入。</div>
+        <div class="tip">登录后可进入本工站页面，并由网关代理访问完整 MES 系统。</div>
+    </div>
+
+    <script>
+        if (new URLSearchParams(location.search).get('error') === '1') {
+            document.getElementById('error').style.display = 'block';
+        }
+    </script>
+</body>
+</html>

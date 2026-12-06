@@ -1,0 +1,99 @@
+@inject MesConfigClient Mes
+
+<h2 style="margin-top:0">机型工艺路线配置 — @Line</h2>
+
+<div class="card">
+    <h3>添加机型工艺路线</h3>
+    <label class="fld">机型 PartNo <input type="text" @bind="newPartNo" placeholder="如 FAN-SAMPLE" @onkeydown="OnKeyDown" /></label>
+    <label class="fld">工艺路线
+        <select @bind="newRouteName">
+            <option value="">选择路线</option>
+            @foreach (var r in Routes)
+            {
+                <option value="@r.RouteName">@r.RouteName（Rev @r.Rev）</option>
+            }
+        </select>
+    </label>
+    <button class="btn" @onclick="SavePartRoute">添加 / 更新</button>
+    @if (msg != null)
+    {
+        <div class="msg @(msgIsErr ? "err" : "info")">@msg</div>
+    }
+</div>
+
+<div class="card">
+    <h3>机型列表</h3>
+    <div class="muted" style="margin-bottom:8px">产品主码、托盘码、零件码请到左侧「条码定义」页面配置。</div>
+    @if (PartRoutes.Any())
+    {
+        <table class="tbl">
+            <thead>
+                <tr><th style="width:160px">机型 PartNo</th><th style="width:180px">工艺路线</th><th>工序序列</th><th style="width:90px">操作</th></tr>
+            </thead>
+            <tbody>
+                @foreach (var p in PartRoutes)
+                {
+                    <tr>
+                        <td>@p.PartNo</td>
+                        <td>@p.RouteName</td>
+                        <td class="wrap-cell">@string.Join(" → ", p.Ops)</td>
+                        <td><button class="btn sm danger" @onclick="() => Delete(p.PartNo)">删除</button></td>
+                    </tr>
+                }
+            </tbody>
+        </table>
+    }
+    else
+    {
+        <div class="empty">暂无机型工艺路线，请先添加。</div>
+    }
+</div>
+
+@code {
+    [Parameter] public string Line { get; set; } = "";
+    [Parameter] public List<PartRouteDto> PartRoutes { get; set; } = new();
+    [Parameter] public List<LineRoutingDto> Routes { get; set; } = new();
+    [Parameter] public EventCallback OnDataChanged { get; set; }
+
+    private string newPartNo = "";
+    private string newRouteName = "";
+    private string? msg;
+    private bool msgIsErr;
+
+    private async Task OnKeyDown(Microsoft.AspNetCore.Components.Web.KeyboardEventArgs e)
+    {
+        if (e.Key == "Enter") await SavePartRoute();
+    }
+
+    private async Task SavePartRoute()
+    {
+        if (string.IsNullOrWhiteSpace(newPartNo)) { Msg("请输入机型 PartNo。", true); return; }
+        if (string.IsNullOrWhiteSpace(newRouteName)) { Msg("请选择工艺路线。", true); return; }
+        try
+        {
+            await Mes.SavePartRouteAsync(Line, newPartNo.Trim(), newRouteName);
+            Msg($"已保存机型 {newPartNo.Trim()} → {newRouteName}。", false);
+            newPartNo = "";
+            newRouteName = "";
+            await OnDataChanged.InvokeAsync();
+        }
+        catch (Exception ex) { Msg($"保存失败：{ex.Message}", true); }
+    }
+
+    private async Task Delete(string partNo)
+    {
+        try
+        {
+            await Mes.DeletePartRouteAsync(Line, partNo);
+            Msg($"已删除机型 {partNo}。", false);
+            await OnDataChanged.InvokeAsync();
+        }
+        catch (Exception ex) { Msg($"删除失败：{ex.Message}", true); }
+    }
+
+    private void Msg(string m, bool err)
+    {
+        msg = m;
+        msgIsErr = err;
+    }
+}

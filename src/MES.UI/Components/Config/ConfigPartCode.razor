@@ -1,0 +1,212 @@
+@using System.Text.RegularExpressions
+@using MES.Platform.Data
+@inject MesConfigClient Mes
+
+<h2 style="margin-top:0">机型条码定义 — @Line</h2>
+
+<div class="card">
+    <label class="fld">机型
+        <select @bind="selectedPartNo" @bind:after="LoadCodesAsync">
+            <option value="">请选择机型</option>
+            @foreach (var p in PartRoutes)
+            {
+                <option value="@p.PartNo">@p.PartNo（@p.RouteName）</option>
+            }
+        </select>
+    </label>
+    <span class="muted">码规则使用正则表达式；未配置码定义的机型不做上下料校验。</span>
+</div>
+
+@if (PartRoutes.Count == 0)
+{
+    <div class="card"><div class="empty">暂无机型，请先在「机型」页面添加。</div></div>
+}
+else if (string.IsNullOrEmpty(selectedPartNo))
+{
+    <div class="card"><div class="empty">请选择要配置条码定义的机型。</div></div>
+}
+else
+{
+    <div class="card">
+        <h3>产品主码定义（必填）</h3>
+        <label class="fld" style="display:block">
+            条码规则（正则）
+            <input type="text" @bind="mainPattern" placeholder="如 ^MAIN\d{8}$" style="width:100%" />
+        </label>
+        <div class="muted" style="margin-top:-4px">主条码 Load/Unload 时必须匹配该规则。</div>
+    </div>
+
+    <div class="card">
+        <h3>托盘码定义（可选）</h3>
+        <label class="fld" style="display:block">
+            条码规则（正则）
+            <input type="text" @bind="palletPattern" placeholder="如 ^PL\d{6}$，留空表示不定义" style="width:100%" />
+        </label>
+        <div class="muted" style="margin-top:-4px">传入托盘码时按该规则校验。</div>
+    </div>
+
+    <div class="card">
+        <h3>零件码定义（可选）</h3>
+        @if (partCodeRows.Any())
+        {
+            <table class="tbl">
+                <thead>
+                    <tr><th style="width:160px">名称</th><th>条码规则（正则）</th><th style="width:70px">必填</th><th style="width:70px"></th></tr>
+                </thead>
+                <tbody>
+                    @foreach (var row in partCodeRows)
+                    {
+                        <tr>
+                            <td><input type="text" @bind="row.Name" placeholder="如 转子轴" /></td>
+                            <td><input type="text" @bind="row.Pattern" placeholder="如 ^RS\d{6}$" /></td>
+                            <td style="text-align:center"><input type="checkbox" @bind="row.Required" /></td>
+                            <td><button class="btn sm danger" @onclick="() => RemovePartCode(row)">删除</button></td>
+                        </tr>
+                    }
+                </tbody>
+            </table>
+        }
+        else
+        {
+            <div class="empty">暂未定义零件码。</div>
+        }
+        <button class="btn ghost sm" style="margin-top:8px" @onclick="AddPartCode">+ 添加零件码</button>
+    </div>
+
+    @if (msg != null)
+    {
+        <div class="msg @(msgIsErr ? "err" : "info")">@msg</div>
+    }
+
+    <div class="row" style="gap:8px;margin-bottom:14px">
+        <button class="btn" @onclick="SaveCodes">保存码定义</button>
+        <button class="btn ghost" @onclick="LoadCodesAsync">重新加载</button>
+    </div>
+}
+
+@code {
+    [Parameter] public string Line { get; set; } = "";
+    [Parameter] public List<PartRouteDto> PartRoutes { get; set; } = new();
+    [Parameter] public EventCallback OnDataChanged { get; set; }
+
+    private string selectedPartNo = "";
+    private string mainPattern = "";
+    private string palletPattern = "";
+    private readonly List<PartCodeRow> partCodeRows = new();
+    private string? msg;
+    private bool msgIsErr;
+
+    /// <summary>零件码编辑行。</summary>
+    private sealed class PartCodeRow
+    {
+        public string Name { get; set; } = "";
+        public string Pattern { get; set; } = "";
+        public bool Required { get; set; }
+    }
+
+    protected override async Task OnParametersSetAsync()
+    {
+        // 机型列表变化（新增/删除）后，保持当前选择或自动选中第一条
+        if (PartRoutes.Count > 0 && (string.IsNullOrEmpty(selectedPartNo) || !PartRoutes.Any(p => p.PartNo == selectedPartNo)))
+        {
+            selectedPartNo = PartRoutes[0].PartNo;
+            await LoadCodesAsync();
+        }
+        else if (PartRoutes.Count == 0)
+        {
+            selectedPartNo = "";
+            ClearRows();
+        }
+    }
+
+    /// <summary>按当前机型读取码定义。</summary>
+    private async Task LoadCodesAsync()
+    {
+        ClearRows();
+        msg = null;
+        msgIsErr = false;
+        if (string.IsNullOrEmpty(selectedPartNo)) return;
+        try
+        {
+            var codes = await Mes.GetPartCodesAsync(Line, selectedPartNo);
+            mainPattern = codes.FirstOrDefault(c => c.CodeType == PartCodeTypes.Main)?.Pattern ?? "";
+            palletPattern = codes.FirstOrDefault(c => c.CodeType == PartCodeTypes.Pallet)?.Pattern ?? "";
+            foreach (var c in codes.Where(c => c.CodeType == PartCodeTypes.Part).OrderBy(c => c.Sequence))
+                partCodeRows.Add(new PartCodeRow { Name = c.Name, Pattern = c.Pattern, Required = c.Required });
+        }
+        catch (Exception ex)
+        {
+            Msg($"加载码定义失败：{ex.Message}", true);
+        }
+    }
+
+    private void ClearRows()
+    {
+        mainPattern = "";
+        palletPattern = "";
+        partCodeRows.Clear();
+    }
+
+    private void AddPartCode() => partCodeRows.Add(new PartCodeRow());
+
+    private void RemovePartCode(PartCodeRow row) => partCodeRows.Remove(row);
+
+    /// <summary>保存当前机型的码定义：主码必填且唯一，托盘码可选，零件码多条。</summary>
+    private async Task SaveCodes()
+    {
+        if (string.IsNullOrEmpty(selectedPartNo)) { Msg("请先选择机型。", true); return; }
+        if (string.IsNullOrWhiteSpace(mainPattern)) { Msg("产品主码规则不能为空。", true); return; }
+        if (!IsRegex(mainPattern)) { Msg("产品主码规则不是合法正则。", true); return; }
+        if (!string.IsNullOrWhiteSpace(palletPattern) && !IsRegex(palletPattern))
+        {
+            Msg("托盘码规则不是合法正则。", true);
+            return;
+        }
+        foreach (var row in partCodeRows)
+        {
+            if (string.IsNullOrWhiteSpace(row.Name)) { Msg("零件码名称不能为空。", true); return; }
+            if (string.IsNullOrWhiteSpace(row.Pattern)) { Msg($"零件码 {row.Name} 的条码规则不能为空。", true); return; }
+            if (!IsRegex(row.Pattern)) { Msg($"零件码 {row.Name} 的条码规则不是合法正则。", true); return; }
+        }
+
+        var codes = new List<PartCodeDto>
+        {
+            new(Line, selectedPartNo, PartCodeTypes.Main, "产品主码", mainPattern.Trim(), true, 0)
+        };
+        if (!string.IsNullOrWhiteSpace(palletPattern))
+            codes.Add(new PartCodeDto(Line, selectedPartNo, PartCodeTypes.Pallet, "托盘码", palletPattern.Trim(), false, 1));
+
+        var seq = codes.Count;
+        foreach (var row in partCodeRows)
+        {
+            codes.Add(new PartCodeDto(Line, selectedPartNo, PartCodeTypes.Part, row.Name.Trim(), row.Pattern.Trim(), row.Required, seq++));
+        }
+
+        try
+        {
+            await Mes.SavePartCodesAsync(Line, selectedPartNo, codes);
+            Msg("码定义已保存。", false);
+            await OnDataChanged.InvokeAsync();
+        }
+        catch (Exception ex) { Msg($"保存失败：{ex.Message}", true); }
+    }
+
+    private static bool IsRegex(string pattern)
+    {
+        try
+        {
+            _ = new Regex(pattern);
+            return true;
+        }
+        catch (ArgumentException)
+        {
+            return false;
+        }
+    }
+
+    private void Msg(string m, bool err)
+    {
+        msg = m;
+        msgIsErr = err;
+    }
+}

@@ -1,0 +1,127 @@
+@page "/monitor"
+@using MES.UI.Components.Monitor
+@inject MesClient Mes
+@inject NavigationManager Nav
+
+@if (!_loggedIn)
+{
+    <MonitorLogin OnLogin="HandleLogin" />
+}
+else
+{
+    <div class="app-shell dashboard">
+        <div class="dash-top">
+            <span class="logo">MES 监控</span>
+            <span class="badge @(serverOnline ? "run" : "stop")">@(serverOnline ? "在线" : "离线")</span>
+            <span class="spacer"></span>
+            <span class="user">@_userName</span>
+            <button class="btn ghost sm" @onclick="Logout">退出</button>
+        </div>
+        <div class="dash-body">
+            <div class="dash-col col-line">
+                <MonitorMain SelectedLine="@_line" OnSelect="OpenLine" />
+                @if (string.IsNullOrEmpty(_line))
+                {
+                    <div class="card"><div class="empty">请选择产线。</div></div>
+                }
+                else
+                {
+                    <MonitorLine Line="@_line" SelectedStation="@_stationNo" ShowBack="false" OnOpenStation="OpenStation" OnConsoleLog="HandleConsoleLog" />
+                }
+            </div>
+            <div class="dash-col col-stn">
+                @if (!string.IsNullOrEmpty(_line) && !string.IsNullOrEmpty(_stationNo))
+                {
+                    @* @key 强制切换工站/产线时重建组件，事件日志立即跟随所选工站，避免组件复用导致日志滞后 *@
+                    <MonitorStation @key="(_line, _stationNo)" Line="@_line" StationNo="@_stationNo" ShowBack="false" OnConsoleLog="HandleConsoleLog" />
+                }
+                else
+                {
+                    <div class="card"><div class="empty">点击工站查看详情。</div></div>
+                }
+            </div>
+            <div class="dash-col col-side">
+                <MonitorLogs @key="_line" Line="@_line" ClientLogs="clientLogs" />
+            </div>
+        </div>
+    </div>
+}
+
+@code {
+    private bool _loggedIn;
+    private string _userName = "";
+    private bool serverOnline;
+    private string _line = "";
+    private string _stationNo = "";
+    /// <summary>默认产线：进入监控且未选产线时打开第一条实际产线。</summary>
+    private string _defaultLine = "";
+
+    /// <summary>客户端操作日志（产线启动失败/切换机型失败等），供侧边条码信息卡片展示。</summary>
+    private readonly List<(DateTime At, string Level, string Message)> clientLogs = new();
+    private const int MaxClientLogs = 100;
+
+    /// <summary>接收产线/工站操作日志（成功/警告/错误），统一进侧边条码信息卡片的操作日志区。</summary>
+    private void HandleConsoleLog(ClientLogInfo info)
+    {
+        clientLogs.Insert(0, (DateTime.Now, info.Level, info.Message));
+        if (clientLogs.Count > MaxClientLogs) clientLogs.RemoveAt(clientLogs.Count - 1);
+    }
+
+    protected override async Task OnInitializedAsync()
+    {
+        try { serverOnline = await Mes.IsOnlineAsync(); } catch (Exception) { serverOnline = false; }
+        try
+        {
+            var lines = await Mes.GetLinesAsync() ?? new();
+            _defaultLine = lines.FirstOrDefault() ?? "";
+
+            // 工站固定地址通过查询参数带入：/monitor?line=LineA&station=ST10
+            var uri = Nav.ToAbsoluteUri(Nav.Uri);
+            var query = Microsoft.AspNetCore.WebUtilities.QueryHelpers.ParseQuery(uri.Query);
+            var queryLine = query.TryGetValue("line", out var l) ? l.ToString() : "";
+            _line = !string.IsNullOrEmpty(queryLine) && lines.Contains(queryLine) ? queryLine : _defaultLine;
+            _stationNo = query.TryGetValue("station", out var s) ? s.ToString() : "";
+        }
+        catch (Exception)
+        {
+            if (string.IsNullOrEmpty(_line)) _line = _defaultLine;
+        }
+        _ = ServerLoopAsync();
+    }
+
+    /// <summary>定时探测 server 在线状态（3 秒一次）。捕获一切异常，避免 server 短暂异常导致 circuit 终止。</summary>
+    private async Task ServerLoopAsync()
+    {
+        while (true)
+        {
+            try
+            {
+                await Task.Delay(3000);
+                serverOnline = await Mes.IsOnlineAsync();
+            }
+            catch (Exception) { serverOnline = false; }
+            try { await InvokeAsync(StateHasChanged); } catch (Exception) { }
+        }
+    }
+
+    private void HandleLogin(string userName)
+    {
+        _userName = userName;
+        _loggedIn = true;
+    }
+
+    private void Logout() => _loggedIn = false;
+
+    /// <summary>产线总览点击：切换选中产线（未选工站时清空，避免错位）。</summary>
+    private void OpenLine(string line)
+    {
+        _line = line;
+        _stationNo = "";
+    }
+
+    /// <summary>工站表格点击：选中工站，在下方展示详情。</summary>
+    private void OpenStation(string stationNo)
+    {
+        _stationNo = stationNo;
+    }
+}

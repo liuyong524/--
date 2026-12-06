@@ -1,0 +1,28 @@
+<Project Sdk="Microsoft.NET.Sdk.Web">
+  <PropertyGroup>
+    <TargetFramework>net9.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="..\MES.Platform\MES.Platform.csproj" />
+  </ItemGroup>
+  <ItemGroup>
+    <PackageReference Include="Microsoft.EntityFrameworkCore" Version="9.0.0" />
+    <PackageReference Include="Microsoft.EntityFrameworkCore.Sqlite" Version="9.0.0" />
+    <PackageReference Include="Microsoft.EntityFrameworkCore.SqlServer" Version="9.0.0" />
+  </ItemGroup>
+  <!-- 运行时插件：仅复制 FanLine.dll 到 plugins（宿主自带 MES.Platform.dll，避免类型身份双份） -->
+  <Target Name="CopyPlugins" AfterTargets="Build">
+    <MSBuild Projects="..\MES.Scripts.FanLine\MES.Scripts.FanLine.csproj"
+             Targets="Build" Properties="Configuration=$(Configuration)" />
+    <MSBuild Projects="..\MES.Scripts.BydC\MES.Scripts.BydC.csproj"
+             Targets="Build" Properties="Configuration=$(Configuration)" />
+    <ItemGroup>
+      <_PluginDll Include="..\MES.Scripts.FanLine\bin\$(Configuration)\net9.0\MES.Scripts.FanLine.dll" />
+      <_PluginDll Include="..\MES.Scripts.BydC\bin\$(Configuration)\net9.0\MES.Scripts.BydC.dll" />
+    </ItemGroup>
+    <MakeDir Directories="$(TargetDir)plugins" />
+    <Copy SourceFiles="@(_PluginDll)" DestinationFolder="$(TargetDir)plugins" SkipUnchangedFiles="true" />
+  </Target>
+</Project>

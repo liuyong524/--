@@ -1,0 +1,43 @@
+@inject MesConfigClient Mes
+
+<div class="login-wrap">
+    <div class="login-box">
+        <h2>MES 系统配置</h2>
+        <label>用户名</label>
+        <input type="text" @bind="userName" placeholder="请输入用户名" @onkeydown="OnKeyDown" />
+        <label>密码</label>
+        <input type="password" @bind="password" placeholder="请输入密码" @onkeydown="OnKeyDown" />
+        @if (msg != null)
+        {
+            <div class="msg @(msgIsErr ? "err" : "info")">@msg</div>
+        }
+        <button class="btn" style="width:100%" @onclick="Login">登 录</button>
+    </div>
+</div>
+
+@code {
+    [Parameter] public EventCallback<string> OnLogin { get; set; }
+
+    private string userName = "";
+    private string password = "";
+    private string? msg;
+    private bool msgIsErr;
+
+    private async Task OnKeyDown(Microsoft.AspNetCore.Components.Web.KeyboardEventArgs e)
+    {
+        if (e.Key == "Enter") await Login();
+    }
+
+    private async Task Login()
+    {
+        if (string.IsNullOrWhiteSpace(userName))
+        {
+            msg = "请输入用户名。";
+            msgIsErr = true;
+            return;
+        }
+        // 平台尚未接入账号体系：任意非空用户名即可进入（密码留空亦可）。
+        msg = null;
+        await OnLogin.InvokeAsync(userName.Trim());
+    }
+}

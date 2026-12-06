@@ -1,0 +1,156 @@
+@inject MesConfigClient Mes
+
+<h2 style="margin-top:0">工站配置 — @Line</h2>
+
+<div class="card">
+    <h3>添加工站</h3>
+    <label class="fld">工站号 <input type="text" @bind="newStationNo" placeholder="如 ST-10" @onkeydown="OnKeyDown" /></label>
+    <label class="fld">脚本类型
+        <select @bind="selectedScript">
+            <option value="0">默认脚本（自动生成，DefaultStnProcess）</option>
+            @for (var i = 0; i < stationTypes.Count; i++)
+            {
+                <option value="@(i + 1)">@stationTypes[i].Name</option>
+            }
+        </select>
+    </label>
+    <label class="fld">工序
+        <select @bind="selectedOp">
+            <option value="">未挂载</option>
+            @foreach (var o in Ops)
+            {
+                <option value="@o.Op">@o.Op（@(o.Description)）</option>
+            }
+        </select>
+    </label>
+    <button class="btn" @onclick="AddStation">添加工站</button>
+    <button class="btn ghost" @onclick="Rescan">重新扫描插件</button>
+    @if (msg != null)
+    {
+        <div class="msg @(msgIsErr ? "err" : "info")">@msg</div>
+    }
+</div>
+
+<div class="card">
+    <h3>工站列表（含工序挂载）</h3>
+    @if (Stations.Any())
+    {
+        <table class="tbl">
+            <thead>
+                <tr><th style="width:150px">工站号</th><th style="width:150px">脚本类型</th><th style="width:110px">状态</th><th style="width:180px">挂载工序</th><th>操作</th></tr>
+            </thead>
+            <tbody>
+                @foreach (var s in Stations)
+                {
+                    <tr>
+                        <td>@s.StationNo</td>
+                        <td>@s.ScriptType</td>
+                        <td><span class="badge @(s.Running ? "run" : "stop")">@(s.Running ? "运行中" : "已停止")</span></td>
+                        <td>
+                            <select value="@s.Op" @onchange="@(e => AssignOp(s, e.Value?.ToString()))">
+                                <option value="">未挂载</option>
+                                @foreach (var o in Ops)
+                                {
+                                    <option value="@o.Op">@o.Op（@(o.Description)）</option>
+                                }
+                            </select>
+                        </td>
+                        <td>
+                            @if (s.Running)
+                            {
+                                <button class="btn danger sm" @onclick="() => Stop(s)">关闭</button>
+                            }
+                            else
+                            {
+                                <button class="btn sm" @onclick="() => Start(s)">启动</button>
+                            }
+                        </td>
+                    </tr>
+                }
+            </tbody>
+        </table>
+    }
+    else
+    {
+        <div class="empty">该产线下暂无工站。</div>
+    }
+</div>
+
+@code {
+    [Parameter] public string Line { get; set; } = "";
+    [Parameter] public List<OpDto> Ops { get; set; } = new();
+    [Parameter] public List<StationOpDto> Stations { get; set; } = new();
+    [Parameter] public EventCallback OnDataChanged { get; set; }
+
+    private List<PluginTypeDto> stationTypes = new();
+    private string newStationNo = "";
+    private int selectedScript;
+    private string selectedOp = "";
+    private string? msg;
+    private bool msgIsErr;
+
+    protected override async Task OnInitializedAsync() => await Rescan();
+
+    /// <summary>从 server 扫描 plugins 目录发现可用工站脚本类型（热部署：替换 DLL 后点"重新扫描"即可刷新）。</summary>
+    private async Task Rescan()
+    {
+        stationTypes = await Mes.GetPluginTypesAsync();
+        if (selectedScript > stationTypes.Count) selectedScript = 0;
+    }
+
+    private async Task OnKeyDown(Microsoft.AspNetCore.Components.Web.KeyboardEventArgs e)
+    {
+        if (e.Key == "Enter") await AddStation();
+    }
+
+    private async Task AddStation()
+    {
+        if (string.IsNullOrWhiteSpace(newStationNo)) { Msg("请输入工站号。", true); return; }
+        string? scriptTypeFullName = null;
+        if (selectedScript != 0 && selectedScript - 1 < stationTypes.Count)
+            scriptTypeFullName = stationTypes[selectedScript - 1].FullName;
+        string? op = string.IsNullOrWhiteSpace(selectedOp) ? null : selectedOp.Trim();
+        try
+        {
+            await Mes.AddStationAsync(Line, newStationNo.Trim(), scriptTypeFullName, op);
+            Msg($"已在产线 {Line} 添加工站 {newStationNo.Trim()}" + (op is null ? "" : $"并挂载到工序 {op}") + "。", false);
+            newStationNo = "";
+            selectedOp = "";
+            await OnDataChanged.InvokeAsync();
+        }
+        catch (Exception ex) { Msg($"添加工站失败：{ex.Message}", true); }
+    }
+
+    private async Task AssignOp(StationOpDto s, string? op)
+    {
+        op ??= "";
+        if (string.IsNullOrWhiteSpace(op)) { Msg("请选择要挂载的工序。", true); return; }
+        try
+        {
+            await Mes.AssignStationOpAsync(Line, s.StationNo, op);
+            Msg($"已把工站 {s.StationNo} 挂载到工序 {op}。", false);
+            await OnDataChanged.InvokeAsync();
+        }
+        catch (Exception ex) { Msg($"挂载工序失败：{ex.Message}", true); }
+    }
+
+    private async Task Start(StationOpDto s)
+    {
+        try { await Mes.StartStationAsync(Line, s.StationNo); }
+        catch (Exception ex) { Msg($"启动失败：{ex.Message}", true); }
+        await OnDataChanged.InvokeAsync();
+    }
+
+    private async Task Stop(StationOpDto s)
+    {
+        try { await Mes.StopStationAsync(Line, s.StationNo); }
+        catch (Exception ex) { Msg($"停止失败：{ex.Message}", true); }
+        await OnDataChanged.InvokeAsync();
+    }
+
+    private void Msg(string m, bool err)
+    {
+        msg = m;
+        msgIsErr = err;
+    }
+}

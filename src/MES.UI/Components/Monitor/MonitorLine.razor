@@ -1,0 +1,286 @@
+@using MES.Platform.Stations
+@inject MesClient Mes
+
+<div class="row" style="align-items:center;gap:8px">
+    <h2 style="margin:0">产线监控 — @Line</h2>
+    @if (ShowBack)
+    {
+        <button class="btn ghost sm" @onclick="() => OnBack.InvokeAsync()">返回</button>
+    }
+    <span class="muted">（每 3 秒自动刷新）</span>
+</div>
+
+@if (data == null)
+{
+    <div class="card"><div class="empty">产线 @Line 暂无数据。</div></div>
+}
+else
+{
+    <div class="card">
+        <div class="toolbar">
+            <label class="fld">机型
+                <select @bind="selectedPartNo" style="min-width:150px">
+                    @if (!data.PartNos.Any())
+                    {
+                        <option value="">（未配置机型）</option>
+                    }
+                    else
+                    {
+                        <option value="">（请选择）</option>
+                        @foreach (var pn in data.PartNos)
+                        {
+                            <option value="@pn">@pn</option>
+                        }
+                    }
+                </select>
+            </label>
+            <button class="btn sm" @onclick="SetPartNo" disabled="@(string.IsNullOrEmpty(selectedPartNo) || ctrlBusy)">切换机型</button>
+            <button class="btn sm" @onclick="StartLine" disabled="@ctrlBusy">启动产线</button>
+            <button class="btn danger sm" @onclick="StopLine" disabled="@ctrlBusy">停止产线</button>
+            <span class="muted">当前机型：<strong>@(string.IsNullOrEmpty(data.CurrentPartNo) ? "未选择" : data.CurrentPartNo)</strong></span>
+            @if (data.RunningPartNos.Any())
+            {
+                <span class="muted">运行机型：</span>
+                @foreach (var pn in data.RunningPartNos)
+                {
+                    <span class="badge info">@pn</span>
+                }
+            }
+            <span class="spacer"></span>
+            <button class="btn ghost sm" @onclick="() => unitsPopup = true">在产单元 (@data.Units.Count())</button>
+        </div>
+        @if (ctrlMsg != null)
+        {
+            <div class="msg info" style="margin:6px 0 0">@ctrlMsg</div>
+        }
+    </div>
+
+    <div class="card grow line-stations">
+        <h3>工站列表<span class="hint">点击行进入工站详情</span></h3>
+        @if (data.Stations.Any())
+        {
+            <table class="tbl">
+                <thead>
+                    <tr>
+                        <th>工站号</th><th>工序 OP</th><th>状态</th><th>机型</th>
+                        <th>OK</th><th>NOK</th><th>当前 WIP</th>
+                    </tr>
+                </thead>
+                <tbody>
+                    @foreach (var s in data.Stations)
+                    {
+                        <tr class="@(SelectedStation == s.StationNo ? "sel" : "")" style="cursor:pointer" @onclick="() => OnOpenStation.InvokeAsync(s.StationNo)">
+                            <td>@s.StationNo</td>
+                            <td>@s.Op</td>
+                            <td><span class="badge @(s.Running ? "run" : "stop")">@(s.Running ? "运行中" : "已停止")</span></td>
+                            <td>@s.PartNo</td>
+                            <td style="color:var(--ok)">@s.OkCount</td>
+                            <td style="color:var(--nok)">@s.NokCount</td>
+                            <td>
+                                @* 当前 WIP 只显示数量，点击数量弹出详细列表（阻止冒泡，避免误触行点击进入工站详情） *@
+                                <a class="lnk" @onclick:stopPropagation="true" @onclick="() => OpenWip(s.StationNo)">@s.CurrUnits.Count()</a>
+                            </td>
+                        </tr>
+                    }
+                </tbody>
+            </table>
+        }
+        else
+        {
+            <div class="empty">该产线暂无工站。</div>
+        }
+    </div>
+
+    @if (wipPopup)
+    {
+        @* 点击工站行内"当前 WIP"数量弹出的详细列表（本分支 data 非空） *@
+        var wipList = data!.Stations.FirstOrDefault(x => x.StationNo == wipStation)?.CurrUnits ?? new List<string>();
+        <ModalDialog Title="当前 WIP" Visible="true" OnClose="() => wipPopup = false">
+            @if (wipList.Any())
+            {
+                <div class="vstack">
+                    @foreach (var u in wipList)
+                    {
+                        <span>@u</span>
+                    }
+                </div>
+            }
+            else
+            {
+                <div class="empty">工站 @wipStation 暂无当前 WIP 单元。</div>
+            }
+        </ModalDialog>
+    }
+
+    @if (unitsPopup)
+    {
+        <ModalDialog Title="在产单元" Visible="true" OnClose="() => unitsPopup = false">
+            @if (data.Units.Any())
+            {
+                <table class="tbl">
+                    <thead><tr><th>条码</th><th>机型</th><th>当前工序</th><th>上料时间</th></tr></thead>
+                    <tbody>
+                        @foreach (var u in data.Units)
+                        {
+                            <tr>
+                                <td>@u.UnitSN</td>
+                                <td>@u.PartNo</td>
+                                <td>@u.CurrentOp</td>
+                                <td>@(u.LastLoadTime?.ToString("MM-dd HH:mm:ss"))</td>
+                            </tr>
+                        }
+                    </tbody>
+                </table>
+            }
+            else
+            {
+                <div class="empty">暂无在产单元。</div>
+            }
+        </ModalDialog>
+    }
+}
+
+@code {
+    [Parameter] public string Line { get; set; } = "";
+    [Parameter] public EventCallback<string> OnOpenStation { get; set; }
+    [Parameter] public EventCallback OnBack { get; set; }
+    [Parameter] public string SelectedStation { get; set; } = "";
+    [Parameter] public bool ShowBack { get; set; } = true;
+
+    /// <summary>产线操作结果（成功/警告/错误）上报宿主侧边控制台。</summary>
+    [Parameter] public EventCallback<ClientLogInfo> OnConsoleLog { get; set; }
+
+    private MonitorLineDto? data;
+    private string selectedPartNo = "";
+    private string? ctrlMsg;
+    private bool ctrlBusy;
+    private bool unitsPopup;
+    /// <summary>点击"当前 WIP"数量时，记录对应工站并弹出其 WIP 详细列表。</summary>
+    private string? wipStation;
+    private bool wipPopup;
+    private CancellationTokenSource? _cts;
+
+    protected override async Task OnInitializedAsync()
+    {
+        _cts = new CancellationTokenSource();
+        await RefreshAsync();
+        _ = LoopAsync(_cts.Token);
+    }
+
+    private async Task RefreshAsync()
+    {
+        data = await Mes.GetMonitorLineAsync(Line);
+        if (data == null)
+        {
+            // 产线不存在时尝试空结构避免重复请求
+            data = new MonitorLineDto(Line, new List<MonitorStationDto>(), new List<string>(),
+                new List<MonitorUnitDto>(), new List<MonitorLogDto>(), new List<string>(), "");
+        }
+        else if (string.IsNullOrEmpty(selectedPartNo))
+        {
+            // 机型同步：用户未手动选择时跟随 server 当前机型
+            selectedPartNo = data.CurrentPartNo;
+        }
+    }
+
+    private async Task LoopAsync(CancellationToken ct)
+    {
+        try
+        {
+            while (!ct.IsCancellationRequested)
+            {
+                await Task.Delay(3000, ct);
+                await SafeRefreshAsync();
+                await InvokeAsync(StateHasChanged);
+            }
+        }
+        catch (OperationCanceledException) { }
+    }
+
+    /// <summary>轮询刷新：捕获一切异常，避免 server 短暂异常导致 circuit 终止。</summary>
+    private async Task SafeRefreshAsync()
+    {
+        try { await RefreshAsync(); }
+        catch (Exception ex) { ctrlMsg = $"刷新失败：{ex.Message}"; }
+    }
+
+    /// <summary>点击"当前 WIP"数量：记录工站并弹出其 WIP 详细列表。</summary>
+    private void OpenWip(string stationNo)
+    {
+        wipStation = stationNo;
+        wipPopup = true;
+    }
+
+    private async Task SetPartNo()
+    {
+        if (string.IsNullOrEmpty(selectedPartNo) || ctrlBusy) return;
+        ctrlBusy = true;
+        try
+        {
+            await Mes.SetLinePartNoAsync(Line, selectedPartNo);
+            ctrlMsg = $"已切换机型 {selectedPartNo}。";
+            await OnConsoleLog.InvokeAsync(new ClientLogInfo(nameof(StnLogLevel.Success), $"切换机型：{Line} -> {selectedPartNo}"));
+            await RefreshAsync();
+        }
+        catch (Exception ex)
+        {
+            ctrlMsg = $"切换机型失败：{ex.Message}";
+            await OnConsoleLog.InvokeAsync(new ClientLogInfo(nameof(StnLogLevel.Error), ctrlMsg));
+        }
+        finally
+        {
+            ctrlBusy = false;
+        }
+    }
+
+    private async Task StartLine()
+    {
+        if (ctrlBusy) return;
+        ctrlBusy = true;
+        try
+        {
+            await Mes.StartLineAsync(Line);
+            ctrlMsg = "产线已启动。";
+            await OnConsoleLog.InvokeAsync(new ClientLogInfo(nameof(StnLogLevel.Success), $"产线启动：{Line}"));
+            await RefreshAsync();
+        }
+        catch (Exception ex)
+        {
+            ctrlMsg = $"启动产线失败：{ex.Message}";
+            await OnConsoleLog.InvokeAsync(new ClientLogInfo(nameof(StnLogLevel.Error), ctrlMsg));
+        }
+        finally
+        {
+            ctrlBusy = false;
+        }
+    }
+
+    private async Task StopLine()
+    {
+        if (ctrlBusy) return;
+        ctrlBusy = true;
+        try
+        {
+            await Mes.StopLineAsync(Line);
+            ctrlMsg = "产线已停止。";
+            await OnConsoleLog.InvokeAsync(new ClientLogInfo(nameof(StnLogLevel.Success), $"产线停止：{Line}"));
+            await RefreshAsync();
+        }
+        catch (Exception ex)
+        {
+            ctrlMsg = $"停止产线失败：{ex.Message}";
+            await OnConsoleLog.InvokeAsync(new ClientLogInfo(nameof(StnLogLevel.Error), ctrlMsg));
+        }
+        finally
+        {
+            ctrlBusy = false;
+        }
+    }
+
+    public ValueTask DisposeAsync()
+    {
+        _cts?.Cancel();
+        _cts?.Dispose();
+        return ValueTask.CompletedTask;
+    }
+}

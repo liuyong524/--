@@ -1,0 +1,234 @@
+@inject MesConfigClient Mes
+
+<h2 style="margin-top:0">工艺路由配置 — @Line</h2>
+
+<div class="card">
+    <h3>添加工艺路线（定义）</h3>
+    <label class="fld">路线名 <input type="text" @bind="newRouteName" placeholder="如 ROUTE-A" @onkeydown="OnKeyDown" /></label>
+    <label class="fld">版本 Rev <input type="text" @bind="newRev" placeholder="如 A" style="min-width:60px" @onkeydown="OnKeyDown" /></label>
+    <button class="btn" @onclick="SaveRouteDef">保存路线定义</button>
+    @if (msg != null)
+    {
+        <div class="msg @(msgIsErr ? "err" : "info")">@msg</div>
+    }
+</div>
+
+<div class="card">
+    <h3>工艺路线列表</h3>
+    @if (Routings.Any())
+    {
+        <table class="tbl">
+            <thead>
+                <tr><th style="width:180px">路线名</th><th style="width:90px">版本</th><th style="width:100px">步骤数</th><th style="width:190px">操作</th></tr>
+            </thead>
+            <tbody>
+                @foreach (var r in Routings)
+                {
+                    <tr>
+                        <td>@r.RouteName</td>
+                        <td>@r.Rev</td>
+                        <td>@r.Steps.Count()</td>
+                        <td>
+                            <button class="btn sm" @onclick="() => EditSteps(r)">编辑步骤</button>
+                            <button class="btn sm danger" @onclick="() => DeleteRoute(r.RouteName)" style="margin-left:6px">删除</button>
+                        </td>
+                    </tr>
+                }
+            </tbody>
+        </table>
+    }
+    else
+    {
+        <div class="empty">暂无工艺路线，请先添加路线定义。</div>
+    }
+</div>
+
+@if (editingRoute != null)
+{
+    <div class="card">
+        <h3>编辑路线步骤 — @editingRoute.RouteName（Rev @editingRoute.Rev）</h3>
+        <div class="muted" style="margin-bottom:10px">状态含义：0=Start 起点，1=WIP 生产中，2=LastOP 末工序，3=Standalone 独立，4=InterFinish 段间完工。PreOp/NextOp 多个工序以 <code>;</code> 分隔。</div>
+        <table class="tbl">
+            <thead>
+                <tr>
+                    <th style="width:120px">工序</th>
+                    <th style="width:150px">前置工序</th>
+                    <th style="width:150px">后置工序</th>
+                    <th>描述</th>
+                    <th style="width:110px">状态</th>
+                    <th style="width:80px">启用</th>
+                    <th style="width:130px">线体段</th>
+                    <th style="width:70px"></th>
+                </tr>
+            </thead>
+            <tbody>
+                @for (var i = 0; i < steps.Count; i++)
+                {
+                    var s = steps[i];
+                    <tr>
+                        <td><input type="text" @bind="s.Op" style="min-width:90px" /></td>
+                        <td><input type="text" @bind="s.PreOp" style="min-width:120px" placeholder="OP10;OP20" /></td>
+                        <td><input type="text" @bind="s.NextOp" style="min-width:120px" placeholder="OP40" /></td>
+                        <td><input type="text" @bind="s.Description" style="min-width:120px" /></td>
+                        <td>
+                            <select @bind="s.Status">
+                                @foreach (var st in StatusOptions)
+                                {
+                                    <option value="@st.Value">@st.Label</option>
+                                }
+                            </select>
+                        </td>
+                        <td><input type="checkbox" @bind="s.Enable" /></td>
+                        <td>
+                            <select @bind="s.SegmentCode">
+                                <option value="">无</option>
+                                @foreach (var seg in Segments)
+                                {
+                                    <option value="@seg.SegmentCode">@seg.SegmentCode</option>
+                                }
+                            </select>
+                        </td>
+                        <td><button class="btn sm danger" @onclick="() => RemoveStep(i)">删除</button></td>
+                    </tr>
+                }
+            </tbody>
+        </table>
+        <div class="row" style="align-items:center;gap:8px;margin-top:10px">
+            <button class="btn ghost sm" @onclick="AddStep">+ 添加步骤</button>
+            <span class="spacer"></span>
+            <button class="btn" @onclick="SaveSteps">保存全部步骤</button>
+            <button class="btn ghost" @onclick="CancelEdit">取消编辑</button>
+        </div>
+        @if (stepMsg != null)
+        {
+            <div class="msg @(stepMsgIsErr ? "err" : "info")">@stepMsg</div>
+        }
+    </div>
+}
+
+@code {
+    private static readonly (string Label, int Value)[] StatusOptions =
+    {
+        ("Start 起点", 0),
+        ("WIP 生产中", 1),
+        ("LastOP 末工序", 2),
+        ("Standalone 独立", 3),
+        ("InterFinish 段间完工", 4),
+    };
+
+    [Parameter] public string Line { get; set; } = "";
+    [Parameter] public List<LineRoutingDto> Routings { get; set; } = new();
+    [Parameter] public List<OpDto> Ops { get; set; } = new();
+    [Parameter] public List<LineSegmentDto> Segments { get; set; } = new();
+    [Parameter] public EventCallback OnDataChanged { get; set; }
+
+    private string newRouteName = "";
+    private string newRev = "A";
+    private string? msg;
+    private bool msgIsErr;
+    private LineRoutingDto? editingRoute;
+    private List<StepEditor> steps = new();
+    private string? stepMsg;
+    private bool stepMsgIsErr;
+
+    private async Task OnKeyDown(Microsoft.AspNetCore.Components.Web.KeyboardEventArgs e)
+    {
+        if (e.Key == "Enter") await SaveRouteDef();
+    }
+
+    private async Task SaveRouteDef()
+    {
+        if (string.IsNullOrWhiteSpace(newRouteName)) { Msg("请输入路线名。", true); return; }
+        var rev = string.IsNullOrWhiteSpace(newRev) ? "A" : newRev.Trim();
+        try
+        {
+            // 先保存空步骤的定义，仅当新路线无同名时才落库；已有则复用（步骤编辑页可继续）。
+            var existing = Routings.FirstOrDefault(x => x.RouteName == newRouteName.Trim() && x.Rev == rev);
+            await Mes.SaveRouteAsync(Line, newRouteName.Trim(), rev, new());
+            Msg($"已保存路线定义 {newRouteName.Trim()}（Rev {rev}），请点击「编辑步骤」配置工序。", false);
+            await OnDataChanged.InvokeAsync();
+        }
+        catch (Exception ex) { Msg($"保存失败：{ex.Message}", true); }
+    }
+
+    private void EditSteps(LineRoutingDto r)
+    {
+        editingRoute = r;
+        steps = r.Steps.Select(s => new StepEditor
+        {
+            Op = s.Op,
+            PreOp = string.Join(";", s.PreOp),
+            NextOp = string.Join(";", s.NextOp),
+            Description = s.Description,
+            Status = s.Status,
+            Enable = s.Enable,
+            SegmentCode = s.SegmentCode
+        }).ToList();
+        if (steps.Count == 0) steps.Add(new StepEditor());
+        stepMsg = null;
+    }
+
+    private void AddStep() => steps.Add(new StepEditor());
+
+    private void RemoveStep(int i)
+    {
+        if (i >= 0 && i < steps.Count) steps.RemoveAt(i);
+    }
+
+    private void CancelEdit()
+    {
+        editingRoute = null;
+        steps = new();
+        stepMsg = null;
+    }
+
+    private async Task SaveSteps()
+    {
+        if (editingRoute == null) return;
+        var bodies = steps.Select(s => new RoutingStepBody(
+            s.Op.Trim(), s.PreOp.Trim(), s.NextOp.Trim(), s.Description.Trim(), s.Status, s.Enable, s.SegmentCode.Trim())).ToList();
+        try
+        {
+            await Mes.SaveRouteAsync(Line, editingRoute.RouteName, editingRoute.Rev, bodies);
+            StepMsg($"已保存路线 {editingRoute.RouteName} 的 {bodies.Count} 个步骤。", false);
+            await OnDataChanged.InvokeAsync();
+        }
+        catch (Exception ex) { StepMsg($"保存失败：{ex.Message}", true); }
+    }
+
+    private async Task DeleteRoute(string routeName)
+    {
+        try
+        {
+            await Mes.DeleteRouteAsync(Line, routeName);
+            Msg($"已删除工艺路线 {routeName}。", false);
+            if (editingRoute?.RouteName == routeName) CancelEdit();
+            await OnDataChanged.InvokeAsync();
+        }
+        catch (Exception ex) { Msg($"删除失败：{ex.Message}", true); }
+    }
+
+    private void Msg(string m, bool err)
+    {
+        msg = m;
+        msgIsErr = err;
+    }
+
+    private void StepMsg(string m, bool err)
+    {
+        stepMsg = m;
+        stepMsgIsErr = err;
+    }
+
+    /// <summary>路由步骤编辑模型（PreOp/NextOp 以 ";" 分隔的文本形式编辑）。</summary>
+    private class StepEditor
+    {
+        public string Op { get; set; } = "";
+        public string PreOp { get; set; } = "";
+        public string NextOp { get; set; } = "";
+        public string Description { get; set; } = "";
+        public int Status { get; set; } = 1;
+        public bool Enable { get; set; } = true;
+        public string SegmentCode { get; set; } = "";
+    }
+}
